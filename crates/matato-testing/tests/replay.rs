@@ -5,7 +5,7 @@ use matato_testing::{
     replay,
 };
 use serde_json::json;
-use std::{fs, path::Path};
+use std::{fs, path::Path, process::Command};
 
 const RECIPE: &str = "recipes/replay.sh";
 const TARGET: &str = "disposable fixture";
@@ -16,11 +16,16 @@ fn disposable() -> tempfile::TempDir {
     fs::create_dir(root.path().join("recipes")).unwrap();
     fs::create_dir(root.path().join("work")).unwrap();
     fs::write(root.path().join("work/cwd-marker"), "").unwrap();
-    fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/replay/recipe.sh"),
-        root.path().join(RECIPE),
-    )
-    .unwrap();
+    // Keep the writable descriptor out of sibling test forks.
+    assert!(
+        Command::new("cp")
+            .arg("-p")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/replay/recipe.sh"))
+            .arg(root.path().join(RECIPE))
+            .status()
+            .unwrap()
+            .success()
+    );
     root
 }
 

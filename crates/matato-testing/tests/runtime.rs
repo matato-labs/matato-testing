@@ -28,7 +28,18 @@ fn command(root: &Path, action: &str, timeout_ms: u64) -> CommandSpec {
 fn fixture() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     let script = command(root.path(), "", 1).program;
-    fs::write(&script, include_bytes!("fixtures/runtime/command.sh")).unwrap();
+    // A sibling test can fork while a writable file descriptor is open here.
+    assert!(
+        Command::new("cp")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/runtime/command.sh"
+            ))
+            .arg(&script)
+            .status()
+            .unwrap()
+            .success()
+    );
     fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
     root
 }
