@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "suite_id": "order-flow",
+  "profile_id": "local",
+  "start_revision": {
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "branch": "main",
+    "clean": true
+  },
+  "end_revision": {
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "branch": "main",
+    "clean": true
+  },
+  "status": "pass",
+  "runtime_error": null,
+  "cleanup": "passed",
+  "scenarios": [
+    {
+      "version": 1,
+      "scenario_id": "order.placed",
+      "status": "pass",
+      "detail": null,
+      "failing_step": null,
+      "expected": null,
+      "actual": null
+    }
+  ]
+}
