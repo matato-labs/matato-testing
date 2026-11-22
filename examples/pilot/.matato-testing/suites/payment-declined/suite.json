@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "id": "payment-declined",
+  "scenarios": [
+    {
+      "id": "order.payment-declined",
+      "replay": {
+        "program": "bin/pilot",
+        "args": [
+          "replay",
+          "order.payment-declined"
+        ],
+        "cwd": ".",
+        "timeout_ms": 8000
+      }
+    }
+  ]
+}

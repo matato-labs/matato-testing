@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "id": "managed",
+      "runtime": {
+        "kind": "managed",
+        "target": "pilot-managed",
+        "start": {
+          "program": "bin/pilot",
+          "args": [
+            "start"
+          ],
+          "cwd": ".",
+          "timeout_ms": 8000
+        },
+        "readiness": {
+          "program": "bin/pilot",
+          "args": [
+            "ready"
+          ],
+          "cwd": ".",
+          "timeout_ms": 8000
+        },
+        "stop": {
+          "program": "bin/pilot",
+          "args": [
+            "stop"
+          ],
+          "cwd": ".",
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "id": "connect-only",
+      "runtime": {
+        "kind": "external",
+        "target": "pilot-external",
+        "readiness": {
+          "program": "bin/pilot",
+          "args": [
+            "ready"
+          ],
+          "cwd": ".",
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
+      "id": "unreachable",
+      "runtime": {
+        "kind": "external",
+        "target": "127.0.0.1:0",
+        "readiness": {
+          "program": "bin/pilot",
+          "args": [
+            "ready"
+          ],
+          "cwd": ".",
+          "timeout_ms": 8000
+        }
+      }
+    }
+  ]
+}
