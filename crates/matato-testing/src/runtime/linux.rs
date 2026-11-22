@@ -1,0 +1,199 @@
+use super::{CANCELLED, CommandOutput, CommandSpec, is_cancelled};
+use crate::contract::MAX_TIMEOUT_MS;
+use std::{
+    io::{self, Read},
+    os::{fd::AsRawFd, unix::process::CommandExt},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::atomic::Ordering::Relaxed,
+    thread,
+    time::{Duration, Instant},
+};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
+const REAP_GRACE: Duration = Duration::from_millis(250);
+const STDOUT_LIMIT: usize = 65_537;
+
+type Pid = libc::pid_t;
+
+pub(super) fn install_ctrl_c_handler() -> Result<(), String> {
+    extern "C" fn cancel(_: libc::c_int) {
+        CANCELLED.store(true, Relaxed);
+    }
+
+    // SAFETY: a zeroed sigaction is initialized below; the handler only sets an atomic flag.
+    let result = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = cancel as *const () as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut())
+    };
+    cvt(result).map_err(|e| format!("install Ctrl+C handler: {e}"))
+}
+
+pub(super) fn execute(
+    spec: &CommandSpec,
+    target: &str,
+    run_id: &str,
+    cancellable: bool,
+) -> Result<CommandOutput, String> {
+    if !spec.program.is_absolute() || !spec.cwd.is_absolute() {
+        return Err("command requires resolved program and cwd paths".into());
+    }
+    if !(1..=MAX_TIMEOUT_MS).contains(&spec.timeout_ms) {
+        return Err(format!("timeout_ms must be in 1..={MAX_TIMEOUT_MS}"));
+    }
+    if cancellable && is_cancelled() {
+        return Err("command cancelled".into());
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(spec.timeout_ms);
+    let mut child = Command::new(&spec.program)
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .env("MATATO_TARGET", target)
+        .env("MATATO_RUN_ID", run_id)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("spawn {}: {e}", spec.program.display()))?;
+    let pid = child.id() as Pid;
+    let mut stdout = child.stdout.take().expect("spawned with piped stdout");
+    let output = nonblocking(&stdout)
+        .map_err(|e| format!("configure stdout: {e}"))
+        .and_then(|()| collect(&mut stdout, pid, deadline, spec.timeout_ms, cancellable));
+    let cleanup = terminate(child, pid);
+    match (output, cleanup) {
+        (Ok(stdout), Ok(status)) => Ok(CommandOutput {
+            exit_code: status.code(),
+            stdout,
+        }),
+        (Err(cause), Err(cleanup)) => Err(format!("{cause}; {cleanup}")),
+        (Err(e), _) | (_, Err(e)) => Err(e),
+    }
+}
+
+fn nonblocking(stdout: &impl AsRawFd) -> io::Result<()> {
+    // SAFETY: stdout owns this open pipe descriptor; neither command needs a pointer.
+    unsafe {
+        let flags = libc::fcntl(stdout.as_raw_fd(), libc::F_GETFL);
+        cvt(flags)?;
+        cvt(libc::fcntl(
+            stdout.as_raw_fd(),
+            libc::F_SETFL,
+            flags | libc::O_NONBLOCK,
+        ))
+    }
+}
+
+fn collect(
+    stdout: &mut impl Read,
+    pid: Pid,
+    deadline: Instant,
+    timeout_ms: u64,
+    cancellable: bool,
+) -> Result<Vec<u8>, String> {
+    let mut output = Vec::new();
+    let mut chunk = [0; 8192];
+    let mut eof = false;
+    let mut exited = false;
+    loop {
+        if cancellable && is_cancelled() {
+            return Err("command cancelled".into());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("command timed out after {timeout_ms} ms"));
+        }
+        if !exited {
+            exited = has_exited(pid).map_err(|e| format!("observe command exit: {e}"))?;
+        }
+        if !eof {
+            match stdout.read(&mut chunk) {
+                Ok(0) => eof = true,
+                Ok(n) => {
+                    output.extend_from_slice(&chunk[..n.min(STDOUT_LIMIT - output.len())]);
+                    continue;
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(e) => return Err(format!("read command stdout: {e}")),
+            }
+        }
+        if eof && exited {
+            return Ok(output);
+        }
+        pause_until(deadline);
+    }
+}
+
+fn has_exited(pid: Pid) -> io::Result<bool> {
+    // SAFETY: waitid writes siginfo. WNOWAIT keeps the leader's PID reserved
+    // until after the group signal, so we do not signal a recycled group ID.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        match cvt(libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )) {
+            Ok(()) => Ok(info.si_pid() != 0),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+fn terminate(mut child: Child, pid: Pid) -> Result<ExitStatus, String> {
+    // Do not signal by PID if the direct child is no longer waitable.
+    has_exited(pid).map_err(|e| format!("observe command before cleanup: {e}"))?;
+    // SAFETY: pid is the positive ID of our unreaped child and the group it created.
+    let signal = cvt(unsafe { libc::kill(-pid, libc::SIGKILL) });
+    let signal_error = signal
+        .err()
+        .filter(|e| e.raw_os_error() != Some(libc::ESRCH));
+    let deadline = Instant::now() + REAP_GRACE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return match signal_error {
+                    Some(e) => Err(format!("kill command group: {e}")),
+                    None => Ok(status),
+                };
+            }
+            Err(e) if e.kind() != io::ErrorKind::Interrupted => {
+                return Err(format!("reap command: {e}"));
+            }
+            _ if Instant::now() >= deadline => break,
+            _ => pause_until(deadline),
+        }
+    }
+    // A task stuck in the kernel may not exit promptly even after SIGKILL.
+    thread::Builder::new()
+        .name("matato-command-reaper".into())
+        .spawn(move || {
+            let _ = child.wait();
+        })
+        .map_err(|e| format!("command reap timed out; start reaper: {e}"))?;
+    Err(match signal_error {
+        Some(e) => format!("kill command group: {e}; command reap timed out"),
+        None => "command reap timed out".into(),
+    })
+}
+
+fn pause_until(deadline: Instant) {
+    thread::sleep(POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())));
+}
+
+fn cvt(result: libc::c_int) -> io::Result<()> {
+    if result == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
