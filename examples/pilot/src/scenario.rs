@@ -1,4 +1,4 @@
-use std::{env, net::SocketAddr, process::ExitCode};
+use std::{net::SocketAddr, process::ExitCode};
 
 use serde_json::{Value, json};
 
@@ -75,11 +75,6 @@ fn checkout(address: SocketAddr, cart: &str, rejected: bool) -> Result<(), Probl
         ("decline", (422, "payment-declined"), "cart-open")
     } else {
         ("approve", (201, "order-accepted"), "order-accepted")
-    };
-    let expected = if !rejected && env::var("PILOT_ASSERTION_FAILURE").as_deref() == Ok("1") {
-        (201, "forced-mismatch")
-    } else {
-        expected
     };
     let actual = request(address, "POST", &format!("{cart}/checkout/{payment}"))
         .map_err(|error| Problem::blocked("checkout", error))?;

@@ -16,7 +16,7 @@ export CARGO_TARGET_DIR="$PWD/target"
 cargo build --locked --offline
 ```
 
-Use an existing Rust toolchain with edition 2024 support. Cargo must already
+Use an existing Rust toolchain (1.88 or later). Cargo must already
 have the trusted dependencies in `Cargo.lock` in its cache. If Cargo reports a
 missing package, provision the trusted cache first. No command recipe invokes
 Cargo or needs network access beyond loopback. `bin/pilot` expects the debug
@@ -28,6 +28,12 @@ The profile starts a server on a free loopback port. The run directory publishes
 its address and scopes shutdown to that server. Use a private existing directory
 outside tracked files for `PILOT_STATE_DIR` and a fresh `MATATO_RUN_ID` for each
 manual run. The CLI supplies `MATATO_RUN_ID` and `MATATO_TARGET` itself.
+If the managed service reports a fatal error, readiness and stop surface its
+message on stderr. Stop still removes that run directory. The stop marker
+requests shutdown; the completion marker confirms the listener has closed.
+The child outlives the start command and relies on the Linux process reaper.
+In the verification environment, a systemd subreaper adopted it and its
+`/proc` entry disappeared after stop.
 
 From the pilot root, run this example in a subshell:
 
@@ -50,14 +56,26 @@ Repeat the subshell without edits to replay both commands against fresh state.
 Each replay prints one V1 JSON result. Both normal scenarios return `pass` and
 exit 0, including the expected HTTP 422 payment rejection.
 
-Set `PILOT_ASSERTION_FAILURE=1` on the `order.accepted` replay command to make
-its checkout assertion return `fail` and exit 1. The recipe still deletes the
-cart and checks that it is absent before it emits the failure. In a script,
-handle exit 1 if you want to invoke the next replay on the same target. The
-payment-declined recipe ignores this switch. A transport, setup, or cleanup
-error returns `blocked` and exit 2. Abrupt process termination, or losing the
-create response before the recipe knows the cart ID, can prevent recipe cleanup.
-Use only a disposable fixture. Stopping the fixture discards all of its state.
+For the failure check, replace the lines from `start` through the last `replay`
+in the managed example with these lines. Keep the stop trap:
+
+```sh
+PILOT_ASSERTION_FAILURE=1 bin/pilot start
+bin/pilot ready
+code=0
+bin/pilot replay order.accepted || code=$?
+test "$code" -eq 1
+bin/pilot replay order.payment-declined
+```
+
+Only the managed fixture reads the switch. Its accepted checkout still creates
+an order, but returns `201 injected-acceptance-fault`. The unchanged recipe
+expects `201 order-accepted`, deletes its cart, checks that it is absent, then
+reports `fail` and exits 1. The payment-declined recipe still cleans up and
+passes. A transport, setup, or cleanup error returns `blocked` and exit 2.
+Abrupt process termination, or losing the create response before the recipe
+knows the cart ID, can prevent recipe cleanup. Use only a disposable fixture.
+Stopping the fixture discards all of its state.
 
 ## Connect-only and readiness failure
 
@@ -102,5 +120,7 @@ a Git root. Prebuild again at that standalone root with the offline command
 above. Then `matato-testing run . order-flow managed` reads the committed suite
 and replaces its ignored `latest.json`. Export a private `PILOT_STATE_DIR`
 for managed runs; for connect-only runs, export `PILOT_EXTERNAL_ADDR` instead.
-The CLI should return 1 under `PILOT_ASSERTION_FAILURE=1` and 2 under profile
-`unreachable`. These are MAT-10 integration checks, not evidence from this pilot.
+The CLI should return 1 for
+`PILOT_ASSERTION_FAILURE=1 matato-testing run . order-flow managed` and 2 for
+`matato-testing run . order-flow unreachable`. These are MAT-10 integration
+checks, not evidence from this pilot.

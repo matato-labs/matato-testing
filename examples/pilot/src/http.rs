@@ -9,13 +9,21 @@ const IO_LIMIT: Duration = Duration::from_millis(350);
 const MESSAGE_LIMIT: u64 = 2048;
 pub type Response = (u16, String);
 
-#[derive(Default)]
 pub struct Shop {
     next_id: u64,
     carts: HashMap<u64, bool>,
+    corrupt_acceptance: bool,
 }
 
 impl Shop {
+    pub fn new(corrupt_acceptance: bool) -> Self {
+        Self {
+            next_id: 0,
+            carts: HashMap::new(),
+            corrupt_acceptance,
+        }
+    }
+
     fn route(&mut self, method: &str, path: &str) -> Response {
         if (method, path) == ("GET", "/ready") {
             return (200, "pilot-ready".into());
@@ -52,7 +60,12 @@ impl Shop {
             ("POST", ["checkout", "decline"]) => (422, "payment-declined".into()),
             ("POST", ["checkout", "approve"]) => {
                 *ordered = true;
-                (201, "order-accepted".into())
+                let body = if self.corrupt_acceptance {
+                    "injected-acceptance-fault"
+                } else {
+                    "order-accepted"
+                };
+                (201, body.into())
             }
             _ => (404, "route-not-found".into()),
         }
