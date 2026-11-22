@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "id": "accepted",
+  "scenarios": [
+    {
+      "id": "order.accepted",
+      "replay": {
+        "program": "bin/pilot",
+        "args": [
+          "replay",
+          "order.accepted"
+        ],
+        "cwd": ".",
+        "timeout_ms": 8000
+      }
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "id": "order-flow",
+  "scenarios": [
+    {
+      "id": "order.accepted",
+      "replay": {
+        "program": "bin/pilot",
+        "args": [
+          "replay",
+          "order.accepted"
+        ],
+        "cwd": ".",
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "id": "order.payment-declined",
+      "replay": {
+        "program": "bin/pilot",
+        "args": [
+          "replay",
+          "order.payment-declined"
+        ],
+        "cwd": ".",
+        "timeout_ms": 8000
+      }
+    }
+  ]
+}

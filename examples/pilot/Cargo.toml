@@ -1,0 +1,11 @@
+[package]
+name = "matato-http-pilot"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+httparse = "1.10"
+serde_json = "1"
