@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "id": "order-flow",
+  "scenarios": [
+    {
+      "id": "order.placed",
+      "replay": {
+        "program": "recipes/not-run.sh",
+        "args": [
+          "order.placed"
+        ],
+        "cwd": ".",
+        "timeout_ms": 1000
+      }
+    },
+    {
+      "id": "order.payment-declined",
+      "replay": {
+        "program": "recipes/not-run.sh",
+        "args": [],
+        "cwd": ".",
+        "timeout_ms": 300001
+      }
+    }
+  ]
+}
