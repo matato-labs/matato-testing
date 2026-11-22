@@ -102,8 +102,8 @@ both scenarios without invoking either recipe.
 
 ## CLI handoff
 
-MAT-7 supports `validate` against this directory. For example, with a prebuilt
-MAT-7 binary and the current directory set to the pilot root:
+With a prebuilt CLI and the current directory set to the pilot root, validate
+the checked-in inputs:
 
 ```sh
 matato-testing validate . order-flow managed
@@ -113,8 +113,7 @@ Select `order-flow` for both recipes, `accepted` or `payment-declined` for one.
 Select `managed`, `connect-only`, or `unreachable` as the runtime profile. The
 suite manifests use the same Rust recipe entry points in all three suites.
 
-MAT-7 does not implement CLI replay. With an integrated CLI, first copy the
-committed `examples/pilot` tree to a disposable standalone Git repository and
+For CLI replay, first copy the committed `examples/pilot` tree to a disposable standalone Git repository and
 commit it there. The pilot directory inside the MatatoTesting repository is not
 a Git root. Prebuild again at that standalone root with the offline command
 above. Then `matato-testing run . order-flow managed` reads the committed suite
@@ -122,5 +121,4 @@ and replaces its ignored `latest.json`. Export a private `PILOT_STATE_DIR`
 for managed runs; for connect-only runs, export `PILOT_EXTERNAL_ADDR` instead.
 The CLI should return 1 for
 `PILOT_ASSERTION_FAILURE=1 matato-testing run . order-flow managed` and 2 for
-`matato-testing run . order-flow unreachable`. These are MAT-10 integration
-checks, not evidence from this pilot.
+`matato-testing run . order-flow unreachable`. These commands do not publish a baseline.

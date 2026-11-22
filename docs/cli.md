@@ -43,3 +43,9 @@ An ordinary run may use a dirty checkout. The report records the Git commit,
 branch, and clean status before execution and after cleanup. `run` never
 creates or changes the baseline. Use reviewed recipes and disposable targets:
 recipe execution is not sandboxed.
+
+To publish from a disposable clean `main` checkout, run the selected suite,
+then explicitly run `matato-testing publish-baseline . <suite-id>` from its root.
+The command rechecks the fixed latest report and the current revision. It
+refuses ineligible reports without replacing the previous baseline. A report
+is local evidence, not an attestation. See [the V1 contract](v1-contract.md).

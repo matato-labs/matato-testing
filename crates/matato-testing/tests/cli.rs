@@ -40,7 +40,7 @@ impl Pilot {
         fs::create_dir_all(&bin).unwrap();
         fs::copy(binary, bin.join("matato-http-pilot")).unwrap();
         fs::create_dir(pilot.state()).unwrap();
-        pilot.git(&["init", "-b", "pilot"]);
+        pilot.git(&["init", "-b", "main"]);
         pilot.git(&["add", "."]);
         pilot.git(&["commit", "-m", "Disposable pilot"]);
         pilot
@@ -86,6 +86,14 @@ impl Pilot {
             .env("PILOT_STATE_DIR", self.state())
             .env_remove("PILOT_ASSERTION_FAILURE")
             .env_remove("PILOT_EXTERNAL_ADDR");
+        command
+    }
+
+    fn publish(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_matato-testing"));
+        command
+            .args(["publish-baseline", ".", "order-flow"])
+            .current_dir(self.root());
         command
     }
 
@@ -213,7 +221,7 @@ fn await_evidence<T>(mut poll: impl FnMut() -> Option<T>) -> T {
 fn clean_checkout_passes_and_dirty_failed_run_preserves_baseline(pilot: Pilot) {
     let expected = Revision {
         commit: pilot.git(&["rev-parse", "HEAD"]),
-        branch: Some("pilot".into()),
+        branch: Some("main".into()),
         clean: true,
     };
     let report = pilot.report(
@@ -229,9 +237,9 @@ fn clean_checkout_passes_and_dirty_failed_run_preserves_baseline(pilot: Pilot) {
     pilot.assert_stopped();
 
     let baseline = pilot.root().join(BASELINE);
-    fs::create_dir_all(baseline.parent().unwrap()).unwrap();
     let baseline_bytes = fs::read(pilot.root().join(LATEST)).unwrap();
-    fs::write(&baseline, &baseline_bytes).unwrap();
+    success(&mut pilot.publish());
+    assert_eq!(fs::read(&baseline).unwrap(), baseline_bytes);
     fs::write(pilot.root().join("dirty"), "untracked").unwrap();
     let report = pilot.report(
         pilot
@@ -257,6 +265,10 @@ fn clean_checkout_passes_and_dirty_failed_run_preserves_baseline(pilot: Pilot) {
         Some("201 injected-acceptance-fault")
     );
     assert_eq!(report.scenarios[1].status, Status::Pass);
+    assert_eq!(fs::read(&baseline).unwrap(), baseline_bytes);
+    let refused = pilot.publish().output().unwrap();
+    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("clean main"));
     assert_eq!(fs::read(baseline).unwrap(), baseline_bytes);
     pilot.assert_stopped();
 }

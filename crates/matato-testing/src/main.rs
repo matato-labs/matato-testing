@@ -1,4 +1,5 @@
 use matato_testing::{
+    baseline,
     contract::{
         self, Cleanup, LoadedSuite, RunReport, RuntimeProfile, ScenarioResult, Status, VERSION,
     },
@@ -43,9 +44,9 @@ fn cli(args: &[&str]) -> Result<u8, String> {
         ["run", root, suite, profile] => {
             return run(contract::load(Path::new(root), suite, profile)?);
         }
-        ["publish-baseline", _, suite] => {
-            contract::validate_id(suite)?;
-            return Err("publish-baseline is not implemented".into());
+        ["publish-baseline", root, suite] => {
+            baseline::publish_baseline(Path::new(root), suite)?;
+            println!("published baseline: {suite}");
         }
         _ => return Err(USAGE.into()),
     }
@@ -53,7 +54,7 @@ fn cli(args: &[&str]) -> Result<u8, String> {
 }
 
 fn run(loaded: LoadedSuite) -> Result<u8, String> {
-    let start_revision = report::revision(&loaded.root)?;
+    let start_revision = baseline::revision(&loaded.root, &loaded.suite.id, &loaded.profile_id)?;
     runtime::install_ctrl_c_handler()?;
     let mut nonce = [0; 16];
     File::open("/dev/urandom")
@@ -61,12 +62,13 @@ fn run(loaded: LoadedSuite) -> Result<u8, String> {
         .map_err(|error| format!("generate run ID: {error}"))?;
     let run_id = format!("{:032x}", u128::from_be_bytes(nonce));
     let (scenarios, cleanup, runtime_error) = execute_suite(&loaded, &run_id);
+    let end_revision = baseline::revision(&loaded.root, &loaded.suite.id, &loaded.profile_id)?;
     let report = RunReport {
         version: VERSION,
         suite_id: loaded.suite.id,
         profile_id: loaded.profile_id,
         start_revision,
-        end_revision: report::revision(&loaded.root)?,
+        end_revision,
         status: report::aggregate(&scenarios, runtime_error.as_deref()),
         runtime_error,
         cleanup,
