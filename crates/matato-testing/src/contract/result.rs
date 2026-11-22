@@ -57,6 +57,14 @@ pub struct Revision {
     pub clean: bool,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cleanup {
+    NotRequired,
+    Passed,
+    Failed,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunReport {
@@ -67,5 +75,6 @@ pub struct RunReport {
     pub end_revision: Revision,
     pub status: Status,
     pub runtime_error: Option<String>,
+    pub cleanup: Cleanup,
     pub scenarios: Vec<ScenarioResult>,
 }

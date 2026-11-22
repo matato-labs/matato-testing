@@ -5,7 +5,7 @@ use serde::Deserialize;
 use std::path::PathBuf;
 
 pub use load::load;
-pub use result::{Revision, RunReport, ScenarioResult, Status};
+pub use result::{Cleanup, Revision, RunReport, ScenarioResult, Status};
 
 pub const VERSION: u32 = 1;
 pub const MAX_TIMEOUT_MS: u64 = 300_000;
