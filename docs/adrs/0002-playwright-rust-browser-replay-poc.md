@@ -2,6 +2,8 @@
 
 Status: `playwright-rs` selected for the proof of concept. Implementation and release approval are pending.
 
+[ADR 0003](0003-plan-execute-and-evidence.md) governs the next product phase where it supersedes this historical decision.
+
 ## Decision and scope
 
 Use the reviewed `playwright-rs` 0.21.1 release for a shared Chromium executor in MatatoTesting. Keep it opt-in so the HTTP-only CLI does not require the Playwright driver or browser. Start with one approved browser scenario against a disposable Matato Pi instance supplied by URL. Do not change the existing HTTP suite. Do not build, start, or stop the app.

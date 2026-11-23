@@ -2,6 +2,8 @@
 
 Status: Accepted for the first version. Implementation has not started.
 
+[ADR 0003](0003-plan-execute-and-evidence.md) governs the next product phase where it supersedes this historical decision.
+
 ## Context
 
 An agent should turn a request such as “test the order flow” into a repeatable suite. The suite tests the real app through HTTP, an event or message interface, a CLI, or a browser. It does not run unit tests. The tool must work across projects and ecosystems. Pi is the first planning interface, not a runtime dependency.
