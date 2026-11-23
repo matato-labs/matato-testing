@@ -514,8 +514,10 @@ fn png(mut bytes: &[u8]) -> bool {
         match &bytes[4..8] {
             b"IHDR" if !header && len == 13 => {
                 header = content[..8]
-                    .chunks_exact(4)
-                    .all(|dim| (1..=4096).contains(&u32::from_be_bytes(dim.try_into().unwrap())));
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|dim| (1..=4096).contains(&u32::from_be_bytes(*dim)));
                 if !header {
                     return false;
                 }

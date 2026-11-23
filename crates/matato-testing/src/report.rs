@@ -11,7 +11,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output as GitOutput},
 };
 
 /// Infrastructure errors take precedence over failed assertions.
@@ -261,7 +261,7 @@ pub fn revision(root: &Path) -> Result<Revision, String> {
     })
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<Output, String> {
+fn git(root: &Path, args: &[&str]) -> Result<GitOutput, String> {
     let mut command = Command::new("git");
     command
         .current_dir(root)
@@ -275,7 +275,7 @@ fn git(root: &Path, args: &[&str]) -> Result<Output, String> {
         .map_err(|error| format!("git {}: {}: {error}", args.join(" "), root.display()))
 }
 
-fn check_git(output: &Output) -> Result<(), String> {
+fn check_git(output: &GitOutput) -> Result<(), String> {
     if output.status.success() {
         Ok(())
     } else {
@@ -287,7 +287,7 @@ fn check_git(output: &Output) -> Result<(), String> {
     }
 }
 
-fn git_text(output: &Output) -> Result<&str, String> {
+fn git_text(output: &GitOutput) -> Result<&str, String> {
     check_git(output)?;
     std::str::from_utf8(&output.stdout)
         .map(|text| text.trim_end_matches(['\r', '\n']))
@@ -602,15 +602,14 @@ fn first_error(run: &RunSummary, evidence: Option<&Evidence>, markdown: bool) ->
             return Some(diagnostic.to_string());
         }
     }
-    if let Some(evidence) = evidence {
-        if let Some(step) = evidence
+    if let Some(evidence) = evidence
+        && let Some(step) = evidence
             .steps
             .iter()
             .chain(&evidence.first_omitted_error)
             .find(|s| matches!(s.status, StepStatus::Fail | StepStatus::Blocked))
-        {
-            return Some(step_line(step, evidence, markdown, false));
-        }
+    {
+        return Some(step_line(step, evidence, markdown, false));
     }
     run.diagnostic.map(|d| d.to_string())
 }
