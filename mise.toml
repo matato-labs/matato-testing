@@ -1,2 +1,0 @@
-[tools]
-"github:matato-labs/matis" = { version = "0.1.16", asset_pattern = "*.deb", bin_path = "usr/bin", postinstall = """bash -o pipefail -c 'ar p "$MISE_TOOL_INSTALL_PATH"/usr/bin/matis-"$MISE_TOOL_VERSION"-ubuntu.deb data.tar.zst | bsdtar -xf - -C "$MISE_TOOL_INSTALL_PATH"'""" }
