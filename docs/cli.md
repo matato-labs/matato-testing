@@ -19,7 +19,9 @@ matato-testing execute <id|'*'> [--root <git-root>] [--profile <id>] [--url <bas
 
 ## Draft and review
 
-The requested Pi plan flow is `/matato-testing plan I want to test the order workflow`. On stock Pi, type `/skill:matato-testing plan I want to test the order workflow`; the skill does not register a short command. Pi drafts only. It sends the bundle to `plan --draft-stdin`, reports the pending draft ID, and gives the human a `plan --review <draft-id>` command. The human runs review in their own foreground Linux terminal. Do not run it from Pi or pipe approval into it. Chat confirmation, a ticket or a prior review does not count.
+Load this repository as a [local Pi package](https://pi.dev/docs/latest/packages) to discover both the skill and short command. In a Pi environment you control, use `pi -e /absolute/path/to/matato-testing` for one session, or configure that directory under `packages` for persistent discovery. Review and trust the package before loading it. The standalone `matato-testing` binary must be on `PATH` for replay.
+
+In interactive Pi or RPC, use `/matato-testing plan I want to test the order workflow`. The extension forwards `plan` to `/skill:matato-testing`; it does not stage, approve, or run a suite itself. In print mode run the standalone CLI or invoke the skill directly. Pi drafts only. It sends the bundle to `plan --draft-stdin`, reports the pending draft ID, and gives the human a `plan --review <draft-id>` command. The human runs review in their own foreground Linux terminal. Do not run it from Pi or pipe approval into it. Chat confirmation, a ticket or a prior review does not count.
 
 CLI-only `plan <request...>` takes a trusted local adapter via `MATATO_PLANNER` (absolute executable path). It joins the request arguments with spaces. The Linux adapter starts at the consuming root with a cleared environment, takes `{"version":1,"request":"…"}` on stdin, and emits the draft JSON on stdout. The CLI does not look for credentials or default planners. A usable adapter stages the draft, then the CLI offers review if it has a foreground controlling terminal. This is not an execution path.
 
@@ -56,7 +58,7 @@ Use an exact saved suite or scenario ID. IDs are lower-case ASCII letters and di
 | [HTTP](http-suites.md) | `--url <base-url>` including any base path |
 | Browser | `--url <origin>` (no path beyond `/`) and `--fixture <id>` |
 
-Approved suites require the exact saved binding (using URL normalization). Single selections reject unused options. In Pi the requested flows are `/matato-testing execute <suite-or-scenario-id>` and `/matato-testing execute *`; on stock Pi use `/skill:matato-testing` as the prefix. Pass `*` as one argument; quote it in a shell:
+Approved suites require the exact saved binding (using URL normalization). Single selections reject unused options. In Pi use `/matato-testing execute <suite-or-scenario-id>` or `/matato-testing execute *` with the same binding options as the CLI. The extension passes literal arguments directly to the CLI without calling a model. Wrap a whole value with spaces in single or double quotes, for example `/matato-testing execute order_execution --root "/path with spaces" --profile disposable`. There is no shell expansion, escape processing, or concatenation of quoted and unquoted text. To pass an argument containing both quote types, use the standalone CLI. Pass `*` as one argument; quote it in a shell:
 
 ```sh
 matato-testing execute order-flow --profile managed

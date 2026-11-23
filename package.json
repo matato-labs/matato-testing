@@ -1,0 +1,12 @@
+{
+  "name": "matato-testing",
+  "private": true,
+  "keywords": ["pi-package"],
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "pi": {
+    "extensions": ["./extensions/matato-testing.ts"],
+    "skills": ["./skills/matato-testing"]
+  }
+}

@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # MatatoTesting
 
-Use this skill only when the user invokes it. The slash flows below describe the requested inputs. Stock Pi discovers the skill as `/skill:matato-testing`; use that prefix in place of `/matato-testing` if the host has no short command registered.
+Use this skill only when the user invokes it. The MatatoTesting Pi package registers these short commands. Its `plan` command loads this skill; its `execute` command calls the CLI directly, without a model. A skill-only installation has `/skill:matato-testing` but no short command; use the standalone CLI when replay must not involve an agent.
 
 ```text
 /matato-testing plan I want to test the order workflow
