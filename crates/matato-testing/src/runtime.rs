@@ -14,8 +14,19 @@
 //! deadlines bound supervision, not a spawn syscall stuck in the kernel; reaping
 //! after SIGKILL has a short additional grace period.
 
-use crate::contract::{CommandSpec, RuntimeProfile};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use crate::{
+    contract::{CommandSpec, RuntimeProfile},
+    evidence::{
+        CommandEvidence, Diagnostic, Evidence, MissingReason, Phase, SafeValue, StepEvidence,
+        StepKey, StepPayload, StepStatus,
+    },
+};
+use std::{
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
+    time::Instant,
+};
+
+pub(crate) const MAX_STDOUT_BYTES: usize = 65_536;
 
 #[cfg(target_os = "linux")]
 #[path = "runtime/linux.rs"]
@@ -23,7 +34,7 @@ mod platform;
 
 #[cfg(not(target_os = "linux"))]
 mod platform {
-    use super::{CommandOutput, CommandSpec};
+    use super::{CommandEvidence, CommandOutput, CommandSpec};
 
     pub(super) const UNSUPPORTED: &str = "runtime supervision requires Linux";
 
@@ -32,6 +43,7 @@ mod platform {
         _: &str,
         _: &str,
         _: bool,
+        _: Option<&mut Option<CommandEvidence>>,
     ) -> Result<CommandOutput, String> {
         Err(UNSUPPORTED.into())
     }
@@ -68,13 +80,46 @@ pub struct CommandOutput {
 /// Execute a resolved command. Stderr goes directly to the caller's stderr.
 /// Nonzero exit codes remain distinct from supervision errors.
 pub fn execute(command: &CommandSpec, target: &str, run_id: &str) -> Result<CommandOutput, String> {
-    platform::execute(command, target, run_id, true)
+    platform::execute(command, target, run_id, true, None)
+}
+
+pub(crate) fn execute_observed(
+    command: &CommandSpec,
+    target: &str,
+    run_id: &str,
+) -> (Result<CommandOutput, String>, Option<CommandEvidence>) {
+    let mut observation = None;
+    let output = platform::execute(command, target, run_id, true, Some(&mut observation));
+    (output, observation)
+}
+
+pub(crate) fn command_diagnostic(cancellable: bool, failure: Diagnostic) -> Diagnostic {
+    if cancellable && is_cancelled() {
+        Diagnostic::Cancelled
+    } else if !cfg!(target_os = "linux") {
+        Diagnostic::PlatformUnavailable
+    } else {
+        failure
+    }
+}
+
+pub(crate) fn command_payload(observation: Option<CommandEvidence>) -> StepPayload {
+    observation.map_or(
+        StepPayload::None(MissingReason::NotAttempted),
+        StepPayload::Command,
+    )
+}
+
+struct LifecycleEvidence<'a> {
+    suite_id: &'a str,
+    sink: &'a mut Evidence,
 }
 
 pub struct Runtime<'a> {
     profile: &'a RuntimeProfile,
     run_id: &'a str,
     attempted: bool,
+    quiet: bool,
     #[cfg(target_os = "linux")]
     lease: Option<std::fs::File>,
 }
@@ -85,12 +130,31 @@ impl<'a> Runtime<'a> {
             profile,
             run_id,
             attempted: false,
+            quiet: false,
             #[cfg(target_os = "linux")]
             lease: None,
         }
     }
 
     pub fn prepare(&mut self) -> Result<(), String> {
+        self.prepare_inner(None)
+    }
+
+    /// Prepare the profile without forwarding command stderr or raw diagnostics.
+    pub fn prepare_with_evidence(
+        &mut self,
+        suite_id: &str,
+        evidence: &mut Evidence,
+    ) -> Result<(), Diagnostic> {
+        self.quiet = true;
+        self.prepare_inner(Some(LifecycleEvidence {
+            suite_id,
+            sink: evidence,
+        }))
+        .map_err(|_| command_diagnostic(true, Diagnostic::SetupFailed))
+    }
+
+    fn prepare_inner(&mut self, mut evidence: Option<LifecycleEvidence<'_>>) -> Result<(), String> {
         if std::mem::replace(&mut self.attempted, true) {
             return Err("runtime preparation already attempted".into());
         }
@@ -99,7 +163,7 @@ impl<'a> Runtime<'a> {
         }
         match self.profile {
             RuntimeProfile::External { target, readiness } => {
-                self.lifecycle("readiness", readiness, target, true)
+                self.lifecycle("readiness", readiness, target, true, evidence.as_mut())
             }
             RuntimeProfile::Managed {
                 target,
@@ -108,8 +172,17 @@ impl<'a> Runtime<'a> {
                 ..
             } => {
                 self.acquire(start)?;
-                self.lifecycle("start", start, target, true)?;
-                self.lifecycle("readiness", readiness, target, true)
+                if let Err(error) = self.lifecycle("start", start, target, true, evidence.as_mut())
+                {
+                    if let Some(evidence) = evidence {
+                        evidence.sink.record(StepEvidence::not_run(
+                            StepKey::new(evidence.suite_id, "runtime", "readiness"),
+                            Phase::Setup,
+                        ));
+                    }
+                    return Err(error);
+                }
+                self.lifecycle("readiness", readiness, target, true, evidence.as_mut())
             }
         }
     }
@@ -142,8 +215,47 @@ impl<'a> Runtime<'a> {
         command: &CommandSpec,
         target: &str,
         cancellable: bool,
+        evidence: Option<&mut LifecycleEvidence<'_>>,
     ) -> Result<(), String> {
-        match platform::execute(command, target, self.run_id, cancellable) {
+        let started = Instant::now();
+        let mut observation = None;
+        let capture = (self.quiet || evidence.is_some()).then_some(&mut observation);
+        let output = platform::execute(command, target, self.run_id, cancellable, capture);
+        if let Some(evidence) = evidence {
+            let passed = matches!(&output, Ok(output) if output.exit_code == Some(0));
+            let failure = if cancellable {
+                Diagnostic::SetupFailed
+            } else {
+                Diagnostic::CleanupFailed
+            };
+            evidence.sink.record(StepEvidence {
+                key: StepKey::new(evidence.suite_id, "runtime", phase),
+                phase: if cancellable {
+                    Phase::Setup
+                } else {
+                    Phase::Cleanup
+                },
+                elapsed: Some(started.elapsed()),
+                status: if passed {
+                    StepStatus::Pass
+                } else {
+                    StepStatus::Blocked
+                },
+                detail: (!passed)
+                    .then(|| SafeValue::Diagnostic(command_diagnostic(cancellable, failure))),
+                expected: Some(SafeValue::Number(0)),
+                actual: Some(
+                    observation
+                        .as_ref()
+                        .and_then(|process| process.exit_code)
+                        .map_or(SafeValue::Unavailable, |code| {
+                            SafeValue::Number(code.into())
+                        }),
+                ),
+                payload: command_payload(observation),
+            });
+        }
+        match output {
             Ok(CommandOutput {
                 exit_code: Some(0), ..
             }) => Ok(()),
@@ -167,15 +279,32 @@ impl<'a> Runtime<'a> {
     /// Call once after every preparation attempt, including on error. Stop
     /// ignores cancellation, but still uses its configured timeout.
     pub fn finish(mut self) -> Result<(), String> {
-        self.stop()
+        self.stop(None)
     }
 
-    fn stop(&mut self) -> Result<(), String> {
+    /// Finish managed cleanup, ignoring cancellation as in `finish`.
+    pub fn finish_with_evidence(
+        mut self,
+        suite_id: &str,
+        evidence: &mut Evidence,
+    ) -> Result<(), Diagnostic> {
+        self.quiet = true;
+        self.stop(Some(LifecycleEvidence {
+            suite_id,
+            sink: evidence,
+        }))
+        .map_err(|_| Diagnostic::CleanupFailed)
+    }
+
+    fn stop(&mut self, mut evidence: Option<LifecycleEvidence<'_>>) -> Result<(), String> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = evidence.as_mut();
+
         #[cfg(target_os = "linux")]
         if let Some(_lease) = self.lease.take()
             && let RuntimeProfile::Managed { target, stop, .. } = self.profile
         {
-            return self.lifecycle("stop", stop, target, false);
+            return self.lifecycle("stop", stop, target, false, evidence.as_mut());
         }
         Ok(())
     }
@@ -183,8 +312,12 @@ impl<'a> Runtime<'a> {
 
 impl Drop for Runtime<'_> {
     fn drop(&mut self) {
-        if let Err(e) = self.stop() {
-            eprintln!("runtime cleanup: {e}");
+        if let Err(e) = self.stop(None) {
+            if self.quiet {
+                eprintln!("runtime cleanup: {}", Diagnostic::CleanupFailed);
+            } else {
+                eprintln!("runtime cleanup: {e}");
+            }
         }
     }
 }

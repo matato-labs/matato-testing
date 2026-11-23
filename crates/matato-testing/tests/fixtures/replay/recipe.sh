@@ -6,6 +6,14 @@ mode=$2
 result="{\"version\":1,\"scenario_id\":\"$id\",\"status\":\"pass\"}"
 case "$mode" in
     timeout) exec sleep 30 ;;
+    runtime-start) mkdir runtime-owned; printf 'fixture-private-stderr' >&2; exit 0 ;;
+    runtime-unready) printf 'fixture-private-stderr' >&2; exit 3 ;;
+    runtime-stop) rmdir runtime-owned; printf 'fixture-private-stderr' >&2; exit 0 ;;
+    noisy)
+        # Overflow stderr before completing a valid stdout envelope.
+        printf '%s%131072s' 'fixture-private-stderr' '' >&2
+        printf '%s' "$result"
+        exit 0 ;;
     signal) kill -KILL "$$" ;;
     empty) exit 0 ;;
     malformed) printf '{'; exit 0 ;;

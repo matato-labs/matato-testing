@@ -1,25 +1,93 @@
 use crate::{
     contract::{Scenario, ScenarioResult, Status, VERSION},
-    runtime::execute,
+    evidence::{
+        Diagnostic, Evidence, Phase, SafeLabel, SafeScenarioResult, SafeValue, StepEvidence,
+        StepKey, StepPayload, StepStatus,
+    },
+    runtime::{self, CommandOutput, MAX_STDOUT_BYTES},
 };
-
-const MAX_STDOUT_BYTES: usize = 65_536;
+use std::time::Instant;
 
 pub fn run(scenario: &Scenario, target: &str, run_id: &str) -> ScenarioResult {
-    read_result(scenario, target, run_id).unwrap_or_else(|detail| ScenarioResult {
-        version: VERSION,
-        scenario_id: scenario.id.clone(),
-        status: Status::Blocked,
-        detail: Some(detail),
-        failing_step: None,
-        expected: None,
-        actual: None,
-    })
+    runtime::execute(&scenario.replay, target, run_id)
+        .map_err(|error| format!("replay command could not complete: {error}"))
+        .and_then(|output| read_result(scenario, output))
+        .unwrap_or_else(|detail| ScenarioResult {
+            version: VERSION,
+            scenario_id: scenario.id.clone(),
+            status: Status::Blocked,
+            detail: Some(detail),
+            failing_step: None,
+            expected: None,
+            actual: None,
+        })
 }
 
-fn read_result(scenario: &Scenario, target: &str, run_id: &str) -> Result<ScenarioResult, String> {
-    let output = execute(&scenario.replay, target, run_id)
-        .map_err(|error| format!("replay command could not complete: {error}"))?;
+/// Observe the process and the verified result envelope, not the recipe internals.
+pub fn run_with_evidence(
+    suite_id: &str,
+    scenario: &Scenario,
+    target: &str,
+    run_id: &str,
+    evidence: &mut Evidence,
+) -> SafeScenarioResult {
+    let started = Instant::now();
+    let (output, mut observation) = runtime::execute_observed(&scenario.replay, target, run_id);
+    let result = match output {
+        Ok(output) if output.exit_code.is_some() => {
+            read_result(scenario, output).map_err(|_| Diagnostic::InvalidRecipeResult)
+        }
+        Ok(_) => Err(Diagnostic::SupervisionFailed),
+        Err(_) => Err(runtime::command_diagnostic(
+            true,
+            Diagnostic::SupervisionFailed,
+        )),
+    };
+    if let Some(process) = &mut observation {
+        process.recipe_assertions_verified = result.is_ok();
+    }
+    let elapsed = Some(started.elapsed());
+    let safe = match &result {
+        Ok(result) => SafeScenarioResult::from_verified_recipe(result, elapsed),
+        Err(diagnostic) => SafeScenarioResult {
+            id: SafeLabel::id(&scenario.id),
+            status: StepStatus::Blocked,
+            elapsed,
+            detail: Some(SafeValue::Diagnostic(*diagnostic)),
+            failing_step: None,
+            expected: None,
+            actual: None,
+        },
+    };
+    evidence.record(StepEvidence {
+        key: StepKey::new(suite_id, &scenario.id, "process"),
+        phase: Phase::Replay,
+        elapsed,
+        status: safe.status,
+        detail: safe.detail,
+        expected: safe.expected,
+        actual: safe.actual,
+        payload: runtime::command_payload(observation),
+    });
+    if let Ok(result) = result
+        && result.status != Status::Pass
+        && let Some(step) = result.failing_step
+    {
+        evidence.record(StepEvidence {
+            key: StepKey::new(suite_id, &scenario.id, &step),
+            phase: Phase::Replay,
+            elapsed: None,
+            status: safe.status,
+            detail: safe.detail,
+            expected: safe.expected,
+            actual: safe.actual,
+            payload: StepPayload::RecipeReported,
+        });
+    }
+    safe
+}
+
+fn read_result(scenario: &Scenario, output: CommandOutput) -> Result<ScenarioResult, String> {
     let code = output
         .exit_code
         .ok_or("replay command terminated without an exit code (possible signal)")?;

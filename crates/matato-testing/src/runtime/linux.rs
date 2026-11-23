@@ -1,8 +1,12 @@
-use super::{CANCELLED, CommandOutput, CommandSpec, is_cancelled};
+use super::{CANCELLED, CommandOutput, CommandSpec, MAX_STDOUT_BYTES, is_cancelled};
 use crate::contract::MAX_TIMEOUT_MS;
+use crate::evidence::{CommandEvidence, SafeValue, StdinMode};
 use std::{
     io::{self, Read},
-    os::{fd::AsRawFd, unix::process::CommandExt},
+    os::{
+        fd::AsRawFd,
+        unix::process::{CommandExt, ExitStatusExt},
+    },
     process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::Ordering::Relaxed,
     thread,
@@ -11,7 +15,7 @@ use std::{
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const REAP_GRACE: Duration = Duration::from_millis(250);
-const STDOUT_LIMIT: usize = 65_537;
+const STDERR_LIMIT: usize = 65_536;
 
 type Pid = libc::pid_t;
 
@@ -36,6 +40,7 @@ pub(super) fn execute(
     target: &str,
     run_id: &str,
     cancellable: bool,
+    observation: Option<&mut Option<CommandEvidence>>,
 ) -> Result<CommandOutput, String> {
     if !spec.program.is_absolute() || !spec.cwd.is_absolute() {
         return Err("command requires resolved program and cwd paths".into());
@@ -55,20 +60,49 @@ pub(super) fn execute(
         .env("MATATO_RUN_ID", run_id)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(if observation.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        })
         .process_group(0)
         .spawn()
         .map_err(|e| format!("spawn {}: {e}", spec.program.display()))?;
     let pid = child.id() as Pid;
     let mut stdout = child.stdout.take().expect("spawned with piped stdout");
+    let mut stderr = child.stderr.take();
+    let mut streams = Streams::default();
     let output = nonblocking(&stdout)
-        .map_err(|e| format!("configure stdout: {e}"))
-        .and_then(|()| collect(&mut stdout, pid, deadline, spec.timeout_ms, cancellable));
+        .and_then(|()| stderr.as_ref().map_or(Ok(()), nonblocking))
+        .map_err(|e| format!("configure command pipes: {e}"))
+        .and_then(|()| {
+            streams.collect(
+                &mut stdout,
+                stderr.as_mut().map(|pipe| pipe as &mut dyn Read),
+                pid,
+                deadline,
+                spec.timeout_ms,
+                cancellable,
+            )
+        });
     let cleanup = terminate(child, pid);
+    if let Some(observation) = observation {
+        // Do not report the supervisor's own kill as a recipe exit signal.
+        let status = cleanup.as_ref().ok().filter(|_| output.is_ok());
+        *observation = Some(CommandEvidence {
+            argument_count: spec.args.len(),
+            stdin: StdinMode::Closed,
+            stdout: streams.stdout.summary(MAX_STDOUT_BYTES),
+            stderr: streams.stderr.summary(STDERR_LIMIT),
+            exit_code: status.and_then(ExitStatus::code),
+            signal: status.and_then(ExitStatusExt::signal),
+            recipe_assertions_verified: false,
+        });
+    }
     match (output, cleanup) {
-        (Ok(stdout), Ok(status)) => Ok(CommandOutput {
+        (Ok(()), Ok(status)) => Ok(CommandOutput {
             exit_code: status.code(),
-            stdout,
+            stdout: streams.envelope,
         }),
         (Err(cause), Err(cleanup)) => Err(format!("{cause}; {cleanup}")),
         (Err(e), _) | (_, Err(e)) => Err(e),
@@ -88,46 +122,90 @@ fn nonblocking(stdout: &impl AsRawFd) -> io::Result<()> {
     }
 }
 
-fn collect(
-    stdout: &mut impl Read,
-    pid: Pid,
-    deadline: Instant,
-    timeout_ms: u64,
-    cancellable: bool,
-) -> Result<Vec<u8>, String> {
-    let mut output = Vec::new();
-    let mut chunk = [0; 8192];
-    let mut eof = false;
-    let mut exited = false;
-    loop {
-        if cancellable && is_cancelled() {
-            return Err("command cancelled".into());
+#[derive(Default)]
+struct Stream {
+    bytes: usize,
+    eof: bool,
+}
+
+impl Stream {
+    fn drain(&mut self, pipe: &mut dyn Read, chunk: &mut [u8], limit: usize) -> io::Result<usize> {
+        if self.eof {
+            return Ok(0);
         }
-        if Instant::now() >= deadline {
-            return Err(format!("command timed out after {timeout_ms} ms"));
+        match pipe.read(chunk) {
+            Ok(n) => {
+                self.eof = n == 0;
+                self.bytes = (self.bytes + n).min(limit + 1);
+                Ok(n)
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(0)
+            }
+            Err(e) => Err(e),
         }
-        if !exited {
-            exited = has_exited(pid).map_err(|e| format!("observe command exit: {e}"))?;
-        }
-        if !eof {
-            match stdout.read(&mut chunk) {
-                Ok(0) => eof = true,
-                Ok(n) => {
-                    output.extend_from_slice(&chunk[..n.min(STDOUT_LIMIT - output.len())]);
-                    continue;
-                }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) => {}
-                Err(e) => return Err(format!("read command stdout: {e}")),
+    }
+
+    fn summary(&self, limit: usize) -> SafeValue {
+        SafeValue::bytes(self.eof.then_some(self.bytes), self.bytes > limit)
+    }
+}
+
+#[derive(Default)]
+struct Streams {
+    stdout: Stream,
+    stderr: Stream,
+    envelope: Vec<u8>,
+}
+
+impl Streams {
+    fn collect(
+        &mut self,
+        stdout: &mut impl Read,
+        mut stderr: Option<&mut dyn Read>,
+        pid: Pid,
+        deadline: Instant,
+        timeout_ms: u64,
+        cancellable: bool,
+    ) -> Result<(), String> {
+        let mut chunk = [0; 8192];
+        let mut exited = false;
+        loop {
+            if cancellable && is_cancelled() {
+                return Err("command cancelled".into());
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("command timed out after {timeout_ms} ms"));
+            }
+            if !exited {
+                exited = has_exited(pid).map_err(|e| format!("observe command exit: {e}"))?;
+            }
+            let n = self
+                .stdout
+                .drain(stdout, &mut chunk, MAX_STDOUT_BYTES)
+                .map_err(|e| format!("read command stdout: {e}"))?;
+            self.envelope
+                .extend_from_slice(&chunk[..n.min(MAX_STDOUT_BYTES + 1 - self.envelope.len())]);
+            // Service each ready pipe once per iteration, even if the other stays busy.
+            let m = match stderr.as_deref_mut() {
+                Some(pipe) => self
+                    .stderr
+                    .drain(pipe, &mut chunk, STDERR_LIMIT)
+                    .map_err(|e| format!("read command stderr: {e}"))?,
+                None => 0,
+            };
+            if exited && self.stdout.eof && (stderr.is_none() || self.stderr.eof) {
+                return Ok(());
+            }
+            if n == 0 && m == 0 {
+                pause_until(deadline);
             }
         }
-        if eof && exited {
-            return Ok(output);
-        }
-        pause_until(deadline);
     }
 }
 
