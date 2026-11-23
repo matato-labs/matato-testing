@@ -380,10 +380,11 @@ pub(crate) fn check_candidate_tree(
     tree: &Path,
     prefix: &str,
     covered: &BTreeSet<String>,
+    allow_sidecar: bool,
 ) -> Result<(), &'static str> {
     let mut dirs = vec![(tree.to_owned(), prefix.to_owned())];
     while let Some((dir, prefix)) = dirs.pop() {
-        for entry in fs::read_dir(dir).map_err(|_| "cannot inspect candidate directory")? {
+        for entry in fs::read_dir(&dir).map_err(|_| "cannot inspect candidate directory")? {
             let entry = entry.map_err(|_| "cannot inspect candidate entry")?;
             let name = entry
                 .file_name()

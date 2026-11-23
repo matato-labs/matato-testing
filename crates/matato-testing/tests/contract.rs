@@ -1,4 +1,9 @@
-use matato_testing::contract::{ScenarioResult, Status, load};
+use matato_testing::{
+    contract::{ScenarioResult, Status, load},
+    execution::{Bindings, Disposition, ExecuteRequest, Execution, Selector},
+    planning,
+};
+use serde_json::json;
 use std::{fs, path::Path, process::Command};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/contract");
@@ -20,22 +25,10 @@ fn disposable(copy_recipe: bool) -> tempfile::TempDir {
     root
 }
 
-fn cli(action: &str, root: &Path, profile: &str) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_matato-testing"))
-        .arg(action)
-        .arg(root)
-        .args(["order-flow", profile])
-        .output()
-        .unwrap()
-}
-
 #[test]
-fn approves_checked_in_business_scenarios_without_running_recipes() {
+fn loads_saved_v1_scenarios_without_running_recipes() {
     let root = disposable(true);
-    for profile in ["local", "already-running"] {
-        let output = cli("validate", root.path(), profile);
-        assert!(output.status.success(), "{output:?}");
-    }
+    load(root.path(), "order-flow", "already-running").unwrap();
     let loaded = load(root.path(), "order-flow", "local").unwrap();
     let second = &loaded.suite.scenarios[1];
     assert_eq!(second.id, "order.payment-declined");
@@ -75,11 +68,8 @@ fn rejects_invalid_contracts_before_any_recipe_runs() {
         )
         .unwrap();
 
-        let output = cli("run", root.path(), "local");
-        assert_eq!(output.status.code(), Some(3), "{fixture}: {output:?}");
-        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        let diagnostic = load(root.path(), "order-flow", "local").unwrap_err();
         assert!(diagnostic.contains(error), "{fixture}: {diagnostic}");
-        assert!(output.stdout.is_empty(), "{fixture}");
         assert!(!root.path().join("command-was-run").exists(), "{fixture}");
         assert!(
             !root.path().join(".matato-testing/results").exists(),
@@ -99,6 +89,70 @@ fn rejects_recipe_symlink_outside_project() {
 
     let error = load(root.path(), "order-flow", "local").unwrap_err();
     assert!(error.contains("escapes project root"), "{error}");
+}
+
+#[test]
+fn planning_stages_a_draft_but_execution_requires_the_approved_manifest() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--no-verify",
+            "--allow-empty",
+            "-qm",
+            "Disposable project",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let manifest = json!({"version":3,"kind":"http","id":"order_execution","recipe":{
+        "version":2,"id":"order_execution","scenarios":[{"id":"order.ready","steps":[
+            {"id":"ready","method":"GET","path":"/ready","status":200}
+        ]}]
+    }})
+    .to_string();
+    let draft = json!({"id":"order_execution","revision":1,"plan":"Read fixture readiness.",
+        "binding":{"kind":"http","url":"http://127.0.0.1:1/"},
+        "files":{"suite.json":{"content":manifest}}
+    });
+    let id = planning::stage(root, draft.to_string().as_bytes()).unwrap();
+    let suite = root.join(".matato-testing/suites/order_execution/suite.json");
+    assert!(!suite.exists());
+    assert!(root.join(".matato-testing/drafts").join(id).is_dir());
+
+    // An intact new-format suite cannot fall back to legacy replay if its
+    // approval is missing. No adapter dispatch or network call is expected.
+    fs::create_dir_all(suite.parent().unwrap()).unwrap();
+    fs::write(&suite, manifest).unwrap();
+    let invocation = Execution::open(ExecuteRequest {
+        root: root.to_owned(),
+        selector: Selector::parse("order.ready").unwrap(),
+        bindings: Bindings {
+            url: Some("http://127.0.0.1:1/".into()),
+            ..Bindings::default()
+        },
+    })
+    .unwrap();
+    let schedule = invocation
+        .execute::<()>(|_, _| panic!("unapproved draft dispatched"))
+        .unwrap();
+    assert_eq!(schedule.verdict, Status::Blocked);
+    assert!(
+        matches!(schedule.rows[0].disposition, Disposition::Blocked(reason) if reason.contains("approval"))
+    );
 }
 
 #[test]

@@ -1,7 +1,9 @@
 pub mod baseline;
 pub mod contract;
 pub mod evidence;
+pub mod execution;
 pub mod http_replay;
+pub mod planning;
 pub mod replay;
 pub mod report;
 pub mod runtime;

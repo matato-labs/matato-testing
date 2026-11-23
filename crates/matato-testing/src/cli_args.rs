@@ -1,0 +1,91 @@
+//! Argument parsing only. The services own selection, approval and replay.
+
+pub const USAGE: &str = "Usage:
+  matato-testing plan [--root <git-root>] <request...>
+  matato-testing plan [--root <git-root>] --draft-stdin
+  matato-testing plan [--root <git-root>] --review <draft-id>
+  matato-testing execute <id|'*'> [--root <git-root>] [--profile <id>] [--url <base-url>] [--fixture <id>]";
+
+pub enum Command<'a> {
+    Help,
+    Plan { root: &'a str, input: PlanInput<'a> },
+    Execute(ExecuteArgs<'a>),
+}
+
+pub enum PlanInput<'a> {
+    Request(String),
+    DraftStdin,
+    Review(&'a str),
+}
+
+pub struct ExecuteArgs<'a> {
+    pub root: &'a str,
+    pub selector: &'a str,
+    pub profile: Option<&'a str>,
+    pub url: Option<&'a str>,
+    pub fixture: Option<&'a str>,
+}
+
+pub fn parse<'a>(args: &[&'a str]) -> Result<Command<'a>, &'static str> {
+    match args {
+        ["-h" | "--help"] => Ok(Command::Help),
+        ["plan", args @ ..] => plan(args),
+        ["execute", selector, flags @ ..] if !selector.starts_with('-') => {
+            execute(selector, flags).map(Command::Execute)
+        }
+        _ => Err("expected plan or execute"),
+    }
+}
+
+fn plan<'a>(args: &[&'a str]) -> Result<Command<'a>, &'static str> {
+    let (root, args) = match args {
+        ["--root", root, rest @ ..] if !root.is_empty() && !root.starts_with("--") => (*root, rest),
+        _ => (".", args),
+    };
+    let input = match args {
+        ["--draft-stdin"] => PlanInput::DraftStdin,
+        ["--review", id] if !id.is_empty() && !id.starts_with('-') => PlanInput::Review(id),
+        ["--", words @ ..] => request(words)?,
+        [first, ..] if !first.starts_with('-') => request(args)?,
+        _ => return Err("expected a planning request, --draft-stdin, or --review <draft-id>"),
+    };
+    Ok(Command::Plan { root, input })
+}
+
+fn request<'a>(words: &[&str]) -> Result<PlanInput<'a>, &'static str> {
+    let request = words.join(" ");
+    if request.trim().is_empty() {
+        return Err("planning request must not be blank");
+    }
+    Ok(PlanInput::Request(request))
+}
+
+fn execute<'a>(selector: &'a str, flags: &[&'a str]) -> Result<ExecuteArgs<'a>, &'static str> {
+    let mut root = None;
+    let mut profile = None;
+    let mut url = None;
+    let mut fixture = None;
+    let mut pairs = flags.chunks_exact(2);
+    for pair in &mut pairs {
+        let slot = match pair[0] {
+            "--root" => &mut root,
+            "--profile" => &mut profile,
+            "--url" => &mut url,
+            "--fixture" => &mut fixture,
+            _ => return Err("unexpected execute argument; quote '*' to pass a literal wildcard"),
+        };
+        if pair[1].is_empty() || pair[1].starts_with("--") || slot.replace(pair[1]).is_some() {
+            return Err("each execute option requires one nonempty value and can appear only once");
+        }
+    }
+    if !pairs.remainder().is_empty() {
+        return Err("unexpected execute argument; quote '*' to pass a literal wildcard");
+    }
+    Ok(ExecuteArgs {
+        root: root.unwrap_or("."),
+        selector,
+        profile,
+        url,
+        fixture,
+    })
+}
