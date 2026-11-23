@@ -1,4 +1,4 @@
-use super::check_version;
+use super::version::check_version;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

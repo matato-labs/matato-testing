@@ -143,17 +143,17 @@ impl Pilot {
 impl Drop for Pilot {
     fn drop(&mut self) {
         // On a test failure, request shutdown only in this fixture's run directories.
-        if let Ok(entries) = fs::read_dir(self.state()) {
-            for entry in entries.flatten() {
-                if entry.path().is_dir() && fs::write(entry.path().join("stop"), []).is_ok() {
-                    let deadline = Instant::now() + Duration::from_secs(3);
-                    while !entry.path().join("done").exists()
-                        && entry.path().exists()
-                        && Instant::now() < deadline
-                    {
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                }
+        let Ok(entries) = fs::read_dir(self.state()) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() || fs::write(path.join("stop"), []).is_err() {
+                continue;
+            }
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !path.join("done").exists() && path.exists() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
             }
         }
     }

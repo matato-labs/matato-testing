@@ -1,6 +1,6 @@
 use super::{
-    CommandSpec, LoadedSuite, MAX_TIMEOUT_MS, Project, RuntimeProfile, Suite, check_version,
-    validate_id,
+    CommandSpec, LoadedSuite, MAX_TIMEOUT_MS, Project, RuntimeProfile, Suite, validate_id,
+    version::check_version,
 };
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
 use serde::de::DeserializeOwned;

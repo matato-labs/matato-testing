@@ -1,5 +1,6 @@
 mod load;
 mod result;
+mod version;
 
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -7,7 +8,7 @@ use std::path::PathBuf;
 pub use load::load;
 pub use result::{Cleanup, Revision, RunReport, ScenarioResult, Status};
 
-pub const VERSION: u32 = 1;
+pub use version::VERSION;
 pub const MAX_TIMEOUT_MS: u64 = 300_000;
 
 #[derive(Debug, Deserialize)]
@@ -82,15 +83,5 @@ pub fn validate_id(id: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("invalid ID: {id:?}"))
-    }
-}
-
-fn check_version(kind: &str, version: u32) -> Result<(), String> {
-    if version == VERSION {
-        Ok(())
-    } else {
-        Err(format!(
-            "unsupported {kind} version {version}; expected {VERSION}"
-        ))
     }
 }

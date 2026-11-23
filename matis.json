@@ -1,0 +1,9 @@
+{
+  "maxFileLines": 700,
+  "maxFunctionLines": 100,
+  "maxParameters": 5,
+  "maxWeightedComplexity": 17,
+  "maxDecisionDepth": 3,
+  "maxNestedLoops": 1,
+  "maxCircularImportGroups": 0
+}
