@@ -1,0 +1,4 @@
+[env]
+# Browser builds use an explicitly provisioned runtime. The upstream build script
+# otherwise attempts to assemble the Playwright driver over the network.
+PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD = { value = "1", force = true }

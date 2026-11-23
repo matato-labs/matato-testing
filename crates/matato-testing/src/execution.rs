@@ -136,6 +136,10 @@ impl Execution {
                     suite.scenarios.retain(|scenario| &scenario.id == id);
                     !suite.scenarios.is_empty()
                 }
+                Resolved::Browser(suite, _) => {
+                    suite.scenarios.retain(|scenario| &scenario.id == id);
+                    !suite.scenarios.is_empty()
+                }
             };
             if !found {
                 return Ok(Disposition::Blocked(
@@ -239,7 +243,10 @@ fn safe_diagnostic(error: &'static str) -> Diagnostic {
         "unused binding option for selected suite"
         | "supplied binding does not match the approved binding"
         | "unknown profile"
-        | "invalid HTTP base URL" => Diagnostic::BindingMismatch,
+        | "invalid HTTP base URL"
+        | "invalid browser origin"
+        | "invalid browser fixture ID"
+        | "browser binding does not match fixture manifest" => Diagnostic::BindingMismatch,
         _ if error.contains("requires --") => Diagnostic::MissingBinding,
         _ if error.contains("approval") || error.contains("approved revision") => {
             Diagnostic::InvalidApproval
@@ -293,6 +300,10 @@ fn dispatch(
             BindingLabel::Http,
             http_replay::run_with_evidence(&suite, &target, None, evidence),
         ),
+        Resolved::Browser(suite, binding) => (
+            BindingLabel::BrowserFixture(SafeLabel::id(binding.fixture())),
+            run_browser(&suite, &binding, evidence),
+        ),
     };
     let verdict = if outcome.diagnostic.is_some()
         || outcome.cleanup == Cleanup::Failed
@@ -317,6 +328,76 @@ fn dispatch(
     }
 }
 
+#[cfg(feature = "browser")]
+fn run_browser(
+    suite: &contract::browser::BrowserSuite,
+    binding: &contract::browser::BrowserBinding,
+    evidence: &mut Evidence,
+) -> SuiteOutcome {
+    use crate::browser_replay::{self, Provision};
+    use contract::browser::Action;
+    use std::{env, path::Path};
+
+    let driver = env::var_os("MATATO_BROWSER_DRIVER_DIR");
+    let chromium = env::var_os("MATATO_BROWSER_CHROMIUM");
+    let screenshot_paths: Vec<_> = suite
+        .scenarios
+        .iter()
+        .flat_map(|scenario| &scenario.steps)
+        .filter_map(|step| match &step.action {
+            Action::Navigate { path } | Action::AssertUrl { path } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    let provision = driver
+        .as_deref()
+        .zip(chromium.as_deref())
+        .map(|(driver, chromium)| Provision {
+            driver_dir: Path::new(driver),
+            chromium: Path::new(chromium),
+            screenshot_paths: &screenshot_paths,
+        });
+    browser_replay::run(suite, binding, None, provision.as_ref(), evidence)
+}
+
+#[cfg(not(feature = "browser"))]
+fn run_browser(
+    suite: &contract::browser::BrowserSuite,
+    _binding: &contract::browser::BrowserBinding,
+    evidence: &mut Evidence,
+) -> SuiteOutcome {
+    let scenarios = suite
+        .scenarios
+        .iter()
+        .map(|scenario| {
+            for step in &scenario.steps {
+                evidence.record(StepEvidence::not_run(
+                    StepKey::new(&suite.id, &scenario.id, &step.id),
+                    Phase::Replay,
+                ));
+            }
+            not_run(&scenario.id)
+        })
+        .collect();
+    SuiteOutcome {
+        scenarios,
+        cleanup: Cleanup::NotRequired,
+        diagnostic: Some(Diagnostic::PlatformUnavailable),
+    }
+}
+
+fn not_run(id: &str) -> SafeScenarioResult {
+    SafeScenarioResult {
+        id: SafeLabel::id(id),
+        status: StepStatus::NotRun,
+        elapsed: None,
+        detail: None,
+        failing_step: None,
+        expected: None,
+        actual: None,
+    }
+}
+
 fn run_command(suite: &LoadedSuite, run_id: &str, evidence: &mut Evidence) -> SuiteOutcome {
     let target = match &suite.profile {
         RuntimeProfile::External { target, .. } | RuntimeProfile::Managed { target, .. } => target,
@@ -334,15 +415,7 @@ fn run_command(suite: &LoadedSuite, run_id: &str, evidence: &mut Evidence) -> Su
                     StepKey::new(id, &scenario.id, "command"),
                     Phase::Replay,
                 ));
-                return SafeScenarioResult {
-                    id: SafeLabel::id(&scenario.id),
-                    status: StepStatus::NotRun,
-                    elapsed: None,
-                    detail: None,
-                    failing_step: None,
-                    expected: None,
-                    actual: None,
-                };
+                return not_run(&scenario.id);
             }
             replay::run_with_evidence(id, scenario, target, run_id, evidence)
         })

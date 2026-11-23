@@ -3,11 +3,18 @@ name = "matato-testing"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+browser = ["dep:playwright-rs", "dep:tempfile", "dep:tokio", "dep:tracing"]
+
 [dependencies]
+playwright-rs = { version = "=0.21.1", default-features = false, features = ["ring"], optional = true }
 pulldown-cmark = { version = "0.13", default-features = false }
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = { version = "3", optional = true }
+tokio = { version = "1.52", features = ["rt", "time", "process", "macros"], optional = true }
+tracing = { version = "0.1", optional = true }
 ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 url = "2"
 

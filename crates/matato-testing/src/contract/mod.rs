@@ -1,3 +1,4 @@
+pub mod browser;
 pub mod http;
 mod load;
 mod result;

@@ -259,7 +259,13 @@ impl Binding {
                     .into();
                 Ok(())
             }
-            Self::Browser { .. } => Err("browser contract not available"),
+            Self::Browser { url, fixture } => {
+                validate_id(fixture).map_err(|_| "invalid browser fixture ID")?;
+                *url = super::browser::parse_origin(url)
+                    .ok_or("invalid browser origin")?
+                    .into();
+                Ok(())
+            }
         }
     }
 }
@@ -309,7 +315,10 @@ pub(crate) fn saved_identity(root: &Path, id: &str) -> Result<Identity, &'static
             super::http::validate_suite(recipe(&bytes, &h, id)?, id)
                 .map_err(|_| "invalid HTTP scenario or step")?;
         }
-        Kind::Browser => (), // MAT-16: validate the typed browser manifest here without a binding.
+        Kind::Browser => {
+            super::browser::BrowserSuite::parse(&bytes, id)
+                .map_err(|_| "invalid browser manifest")?;
+        }
     }
     Ok(h)
 }
@@ -342,6 +351,7 @@ fn recipe<T: DeserializeOwned>(
 pub enum Resolved {
     Command(LoadedSuite),
     Http(super::http::HttpSuite, url::Url),
+    Browser(super::browser::BrowserSuite, super::browser::BrowserBinding),
 }
 
 fn materialize(
@@ -376,7 +386,14 @@ fn materialize(
                 .map_err(|_| "invalid HTTP scenario or step")?;
             Ok((Resolved::Http(suite, url), BTreeSet::new()))
         }
-        Binding::Browser { .. } => Err("browser contract not available"),
+        Binding::Browser { url, fixture } => {
+            let suite = super::browser::BrowserSuite::parse(bytes, id)
+                .map_err(|_| "invalid browser manifest")?;
+            let binding = suite
+                .resolve_binding(Some(url), Some(fixture))
+                .map_err(|_| "browser binding does not match fixture manifest")?;
+            Ok((Resolved::Browser(suite, binding), BTreeSet::new()))
+        }
     }
 }
 

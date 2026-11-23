@@ -16,7 +16,7 @@ use crate::{
 use playwright_rs::{
     Browser, BrowserContextOptions, ClickOptions, FillOptions, GetByRoleOptions, GotoOptions,
     LaunchOptions, Page, Playwright, ScreenshotOptions,
-    protocol::{FulfillOptions, ProxySettings, Viewport},
+    protocol::{ProxySettings, Viewport},
     server::{
         channel_owner::ChannelOwner,
         connection::{Connection, ConnectionExt, ConnectionLike},
@@ -25,7 +25,6 @@ use playwright_rs::{
 };
 use serde::Deserialize;
 use std::{
-    collections::HashMap,
     future::Future,
     io::Read,
     net::TcpListener,
@@ -33,7 +32,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -41,7 +40,7 @@ use tokio::{
     process::Command,
     time::{sleep, timeout},
 };
-use ureq::{Agent, http::Request};
+use ureq::Agent;
 use url::Url;
 
 const IO_BOUND: Duration = Duration::from_secs(5);
@@ -49,8 +48,6 @@ const LAUNCH_BOUND: Duration = Duration::from_secs(15);
 const DRIVER_VERSION: &str = "1.65.1";
 const CHROMIUM_VERSION: &str = "159.0.8154.6";
 const PROOF_LIMIT: u64 = 4096;
-const RESPONSE_LIMIT: u64 = 2 * 1024 * 1024;
-const REQUEST_LIMIT: usize = 64;
 
 /// Trusted caller configuration only. Never derive these paths from a suite.
 pub struct Provision<'a> {
@@ -73,21 +70,36 @@ pub fn run(
 ) -> SuiteOutcome {
     let mut scenarios = Vec::new();
     let mut cleanup = Cleanup::NotRequired;
-    let valid_binding =
-        suite.resolve_binding(Some(binding.origin().as_str()), Some(binding.fixture())).is_ok();
-    let unavailable =
-        if valid_binding { Diagnostic::PlatformUnavailable } else { Diagnostic::BindingMismatch };
+    let valid_binding = suite
+        .resolve_binding(Some(binding.origin().as_str()), Some(binding.fixture()))
+        .is_ok();
+    let unavailable = if valid_binding {
+        Diagnostic::PlatformUnavailable
+    } else {
+        Diagnostic::BindingMismatch
+    };
     let platform = provision
         .filter(|_| valid_binding && cfg!(target_os = "linux") && loopback(binding.origin()))
         .and_then(|p| {
             Some((
                 p,
                 checked_files(p)?,
-                tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?,
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .ok()?,
             ))
         });
-    for scenario in suite.scenarios.iter().filter(|s| scenario_id.is_none_or(|id| s.id == id)) {
-        let replay = Replay { suite, binding, scenario };
+    for scenario in suite
+        .scenarios
+        .iter()
+        .filter(|s| scenario_id.is_none_or(|id| s.id == id))
+    {
+        let replay = Replay {
+            suite,
+            binding,
+            scenario,
+        };
         if runtime::is_cancelled() {
             scenarios.push(replay.unstarted(evidence, None));
         } else if let Some((p, files, rt)) = &platform {
@@ -112,7 +124,11 @@ pub fn run(
     } else {
         None
     };
-    SuiteOutcome { scenarios, cleanup, diagnostic }
+    SuiteOutcome {
+        scenarios,
+        cleanup,
+        diagnostic,
+    }
 }
 
 struct Files {
@@ -128,19 +144,30 @@ fn checked_files(p: &Provision<'_>) -> Option<Files> {
         version: String,
     }
     let file = |path: &Path| {
-        let path = path.is_absolute().then(|| path.canonicalize().ok()).flatten()?;
+        let path = path
+            .is_absolute()
+            .then(|| path.canonicalize().ok())
+            .flatten()?;
         path.is_file().then_some(path)
     };
     let node = file(&p.driver_dir.join("node"))?;
     let cli = file(&p.driver_dir.join("package/cli.js"))?;
     let metadata = file(&p.driver_dir.join("package/package.json"))?;
     let mut bytes = Vec::new();
-    std::fs::File::open(metadata).ok()?.take(64 * 1024).read_to_end(&mut bytes).ok()?;
+    std::fs::File::open(metadata)
+        .ok()?
+        .take(64 * 1024)
+        .read_to_end(&mut bytes)
+        .ok()?;
     let pkg: Package = serde_json::from_slice(&bytes).ok()?;
     if pkg.name != "playwright-core" || pkg.version != DRIVER_VERSION {
         return None;
     }
-    Some(Files { node, cli, chromium: file(p.chromium)?.to_str()?.into() })
+    Some(Files {
+        node,
+        cli,
+        chromium: file(p.chromium)?.to_str()?.into(),
+    })
 }
 
 fn loopback(url: &Url) -> bool {
@@ -179,7 +206,12 @@ fn prove(suite: &BrowserSuite, binding: &BrowserBinding) -> bool {
     if response.status() != 200 {
         return false;
     }
-    let Ok(body) = response.body_mut().with_config().limit(PROOF_LIMIT).read_to_vec() else {
+    let Ok(body) = response
+        .body_mut()
+        .with_config()
+        .limit(PROOF_LIMIT)
+        .read_to_vec()
+    else {
         return false;
     };
     serde_json::from_slice::<FixtureProof>(&body).is_ok_and(|proof| {
@@ -216,7 +248,9 @@ impl Replay<'_> {
         };
         let browser = process.launch(files, &proxy).await;
         let supported = browser.as_ref().filter(|b| b.version() == CHROMIUM_VERSION);
-        let issue = supported.is_none().then_some(Diagnostic::PlatformUnavailable);
+        let issue = supported
+            .is_none()
+            .then_some(Diagnostic::PlatformUnavailable);
         self.record(evidence, "browser-setup", Phase::Setup, start, issue);
         let (mut result, context_ok) = match supported {
             Some(browser) => self.with_context(browser, provision, evidence).await,
@@ -236,7 +270,14 @@ impl Replay<'_> {
             result.status = StepStatus::Blocked;
             result.detail = result.detail.or(Some(SafeValue::Diagnostic(issue)));
         }
-        (result, if clean { Cleanup::Passed } else { Cleanup::Failed })
+        (
+            result,
+            if clean {
+                Cleanup::Passed
+            } else {
+                Cleanup::Failed
+            },
+        )
     }
 }
 
@@ -277,15 +318,20 @@ impl Driver {
         #[cfg(unix)]
         command.process_group(0);
         let mut process = command.spawn()?;
-        let (transport, rx) =
-            PipeTransport::new(process.stdin.take().unwrap(), process.stdout.take().unwrap());
+        let (transport, rx) = PipeTransport::new(
+            process.stdin.take().unwrap(),
+            process.stdout.take().unwrap(),
+        );
         let (writer, reader) = transport.into_parts();
         let connection = Arc::new(Connection::new(writer, reader, rx));
         let background = Arc::clone(&connection);
         tokio::spawn(async move {
             background.run().await;
         });
-        Ok(Self { process, connection })
+        Ok(Self {
+            process,
+            connection,
+        })
     }
 
     async fn launch(&self, files: &Files, proxy: &str) -> Option<Browser> {
@@ -332,7 +378,10 @@ impl Replay<'_> {
         evidence: &mut Evidence,
     ) -> (SafeScenarioResult, bool) {
         let options = BrowserContextOptions::builder()
-            .viewport(Viewport { width: 800, height: 600 })
+            .viewport(Viewport {
+                width: 800,
+                height: 600,
+            })
             .device_scale_factor(1.0)
             .ignore_https_errors(false)
             .accept_downloads(false)
@@ -341,7 +390,10 @@ impl Replay<'_> {
             .build();
         let Ok(Ok(context)) = timeout(IO_BOUND, browser.new_context_with_options(options)).await
         else {
-            return (self.unstarted(evidence, Some(Diagnostic::SetupFailed)), false);
+            return (
+                self.unstarted(evidence, Some(Diagnostic::SetupFailed)),
+                false,
+            );
         };
         let violated = Arc::new(AtomicBool::new(false));
         let page = timeout(IO_BOUND, async {
@@ -379,98 +431,16 @@ impl Replay<'_> {
         let closed = closed(context.close()).await;
         if violated.load(Ordering::Acquire) {
             result.status = StepStatus::Blocked;
-            result.detail =
-                result.detail.or(Some(SafeValue::Diagnostic(Diagnostic::TransportFailed)));
+            result.detail = result
+                .detail
+                .or(Some(SafeValue::Diagnostic(Diagnostic::TransportFailed)));
         }
         (result, closed)
     }
 }
 
-#[derive(Clone)]
-struct Gateway {
-    origin: Url,
-    frame: String,
-    violated: Arc<AtomicBool>,
-    requests: Arc<AtomicUsize>,
-}
-
-impl Gateway {
-    async fn handle(&self, route: playwright_rs::Route) -> playwright_rs::Result<()> {
-        let request = route.request();
-        if let Some(request) = self.request(&request) {
-            let result = tokio::task::spawn_blocking(move || {
-                let response = agent().run(request).ok()?;
-                recorded_response(response)
-            })
-            .await;
-            if let Ok(Some(response)) = result {
-                let result = route.fulfill(response).await;
-                if result.is_err() {
-                    self.violated.store(true, Ordering::Release);
-                }
-                return result;
-            }
-        }
-        self.violated.store(true, Ordering::Release);
-        route.abort(None).await
-    }
-
-    fn request(&self, request: &playwright_rs::Request) -> Option<Request<Vec<u8>>> {
-        let url = safe_page_url(&self.origin, &request.url())?;
-        let body = request.post_data_buffer().unwrap_or_default();
-        let method = request.method();
-        if runtime::is_cancelled()
-            || self.violated.load(Ordering::Acquire)
-            || self.requests.fetch_add(1, Ordering::Relaxed) >= REQUEST_LIMIT
-            || request.frame()?.guid() != self.frame
-            || !matches!(method.as_str(), "GET" | "POST")
-            || body.len() > PROOF_LIMIT as usize
-        {
-            return None;
-        }
-        let mut outgoing = Request::builder().method(method.as_str()).uri(url.as_str());
-        if method == "POST" {
-            let headers = request.headers();
-            let content_type = headers.get("content-type")?;
-            if content_type != "application/x-www-form-urlencoded" {
-                return None;
-            }
-            outgoing = outgoing.header("content-type", content_type);
-        }
-        outgoing.body(body).ok()
-    }
-}
-
-fn recorded_response(mut response: ureq::http::Response<ureq::Body>) -> Option<FulfillOptions> {
-    let status = response.status().as_u16();
-    // Never forward redirects, cookies, cache directives or browser-control headers.
-    if !(200..300).contains(&status) {
-        return None;
-    }
-    let content_type = response.headers().get("content-type")?.to_str().ok()?.to_owned();
-    let body = response.body_mut().with_config().limit(RESPONSE_LIMIT).read_to_vec().ok()?;
-    let headers = HashMap::from([
-        ("content-security-policy".into(), "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; connect-src 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; form-action 'self'; base-uri 'none'".into()),
-        ("x-content-type-options".into(), "nosniff".into()),
-    ]);
-    Some(
-        FulfillOptions::builder()
-            .status(status)
-            .content_type(content_type)
-            .headers(headers)
-            .body(body)
-            .build(),
-    )
-}
-
-fn safe_page_url(origin: &Url, candidate: &str) -> Option<Url> {
-    let url = Url::parse(candidate).ok()?;
-    (url.scheme() == origin.scheme()
-        && url.origin() == origin.origin()
-        && url.username().is_empty()
-        && url.password().is_none())
-    .then_some(url)
-}
+mod gateway;
+use gateway::{Gateway, safe_page_url};
 
 type Issue = (StepStatus, Diagnostic);
 const MISMATCH: Issue = (StepStatus::Fail, Diagnostic::AssertionMismatch);
@@ -530,7 +500,10 @@ impl Replay<'_> {
                 detail,
                 expected,
                 actual,
-                payload: StepPayload::Browser { action: evidence_action(&step.action), screenshot },
+                payload: StepPayload::Browser {
+                    action: evidence_action(&step.action),
+                    screenshot,
+                },
             });
         }
         result.elapsed = Some(start.elapsed());
@@ -557,7 +530,9 @@ async fn action(page: &Page, origin: &Url, step: &Step) -> Result<(), Issue> {
         Action::Navigate { path } => {
             let url = relative_url(origin, path).ok_or(TRANSPORT)?;
             let options = GotoOptions::new().timeout(Duration::from_millis(step.timeout_ms));
-            page.goto(url.as_str(), Some(options)).await.map_err(|_| TRANSPORT)?;
+            page.goto(url.as_str(), Some(options))
+                .await
+                .map_err(|_| TRANSPORT)?;
             return Ok(());
         }
         Action::AssertUrl { path } => {
@@ -570,12 +545,16 @@ async fn action(page: &Page, origin: &Url, step: &Step) -> Result<(), Issue> {
     };
     let locator = match selector {
         Selector::TestId { test_id } => page.get_by_test_id(test_id),
-        Selector::Role { role, name } => page
-            .get_by_role((*role).into(), Some(GetByRoleOptions::default().name(name).exact(true))),
+        Selector::Role { role, name } => page.get_by_role(
+            (*role).into(),
+            Some(GetByRoleOptions::default().name(name).exact(true)),
+        ),
     };
     let count = locator.count().await.map_err(|_| TRANSPORT)?;
-    let is_assertion =
-        matches!(step.action, Action::AssertVisible { .. } | Action::AssertText { .. });
+    let is_assertion = matches!(
+        step.action,
+        Action::AssertVisible { .. } | Action::AssertText { .. }
+    );
     if count != 1 {
         return Err(if is_assertion {
             MISMATCH
@@ -595,9 +574,14 @@ async fn action(page: &Page, origin: &Url, step: &Step) -> Result<(), Issue> {
         Action::AssertVisible { .. } => {
             assertion(locator.is_visible().await.map_err(|_| TRANSPORT)?)
         }
-        Action::AssertText { text, .. } => {
-            assertion(locator.text_content().await.map_err(|_| TRANSPORT)?.as_deref() == Some(text))
-        }
+        Action::AssertText { text, .. } => assertion(
+            locator
+                .text_content()
+                .await
+                .map_err(|_| TRANSPORT)?
+                .as_deref()
+                == Some(text),
+        ),
         _ => unreachable!(),
     }
 }
@@ -631,7 +615,9 @@ async fn capture(
     }
     let options = ScreenshotOptions::builder()
         .timeout(IO_BOUND.as_millis() as f64)
-        .mask(vec![page.locator("input, textarea, select, [data-sensitive], [contenteditable]")])
+        .mask(vec![page.locator(
+            "input, textarea, select, [data-sensitive], [contenteditable]",
+        )])
         .build();
     match timeout(IO_BOUND, page.screenshot(options)).await {
         Ok(Ok(png)) if reviewed() => evidence.screenshot(key, &png),
@@ -672,7 +658,14 @@ impl Replay<'_> {
         for step in &self.scenario.steps {
             evidence.record(StepEvidence::not_run(self.key(&step.id), Phase::Replay));
         }
-        self.summary(if issue.is_some() { StepStatus::Blocked } else { StepStatus::NotRun }, issue)
+        self.summary(
+            if issue.is_some() {
+                StepStatus::Blocked
+            } else {
+                StepStatus::NotRun
+            },
+            issue,
+        )
     }
 
     fn record(
@@ -687,7 +680,11 @@ impl Replay<'_> {
             key: self.key(id),
             phase,
             elapsed: Some(start.elapsed()),
-            status: if issue.is_none() { StepStatus::Pass } else { StepStatus::Blocked },
+            status: if issue.is_none() {
+                StepStatus::Pass
+            } else {
+                StepStatus::Blocked
+            },
             detail: issue.map(SafeValue::Diagnostic),
             expected: None,
             actual: None,
