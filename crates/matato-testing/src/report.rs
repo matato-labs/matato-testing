@@ -1,30 +1,8 @@
-//! V1 run report validation, presentation, storage, and Git provenance.
+//! Local execution reports and Git provenance.
 //!
-//! Integration (E): probe [`revision`] before recipes and again after cleanup.
-//! Record one scenario result per selected scenario, in suite order. Copy only
-//! the assertion details supplied by the recipe. Record `not_required` when no
-//! managed stop was due, `passed` when the required stop succeeded, and `failed`
-//! when it did not. Keep both preparation and stop diagnostics in `runtime_error`
-//! when both fail, and include the phase in each diagnostic. A failed start still
-//! requires a stop attempt; an external target must never be stopped. A no-op
-//! `finish` is not proof that stop ran. Use lifecycle state to distinguish it
-//! from successful managed cleanup.
-//!
-//! Compute `status` with [`aggregate`], persist with [`write_latest`], then emit
-//! [`json`] on stdout and [`terminal_summary`] on stderr. Use
-//! `Status::exit_code()` for the verdict (0 pass, 1 fail, 2 blocked). Preflight,
-//! provenance, and report I/O errors are CLI errors (3), not assertion verdicts.
-//! Ignore `.matato-testing/results/` in the consuming repo. [`read_latest`] and
-//! [`validate`] enforce the V1 envelope, not publication eligibility.
-//!
-//! Evidence limits: recipes supply the assertions; `passed` cleanup means the
-//! required stop command succeeded, not that resources were inspected. Git
-//! probes record snapshots, not a lock or proof that files stayed unchanged in
-//! between. `clean` follows Git status, which does not inspect ignored files or
-//! files Git is told to omit. Artifacts are trusted local output, not attestations.
-//! Atomic replacement protects readers from partial JSON; this does not promise
-//! power-loss durability or protection from concurrent filesystem mutation. Do
-//! not run multiple writers in one checkout. The report does not redact secrets.
+//! Legacy V1 helpers retain their original behavior, including unredacted output.
+//! They are not part of `execute`. Git snapshots follow Git status, not a lock or
+//! an attestation. Local report writes do not promise power-loss durability.
 
 use crate::contract::{Cleanup, Revision, RunReport, ScenarioResult, Status, VERSION, validate_id};
 use std::{
@@ -318,4 +296,399 @@ fn git_text(output: &Output) -> Result<&str, String> {
 
 fn path_error(path: &Path, error: impl std::fmt::Display) -> String {
     format!("{}: {error}", path.display())
+}
+
+// The execute path uses only safe projections. It never uses the legacy report store.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReportError {
+    RandomUnavailable,
+    InvalidRunId,
+    UnsafeDirectory,
+    CreateRun,
+    WriteReport,
+    RunMismatch,
+    UnsupportedPlatform,
+}
+
+impl std::fmt::Display for ReportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::RandomUnavailable => "secure run ID generation unavailable",
+            Self::InvalidRunId => "invalid run ID",
+            Self::UnsafeDirectory => "report directory is unavailable or unsafe",
+            Self::CreateRun => "could not create a fresh private run directory",
+            Self::WriteReport => "could not commit the local report",
+            Self::RunMismatch => "report does not match the evidence run",
+            Self::UnsupportedPlatform => "private report storage is unavailable on this platform",
+        })
+    }
+}
+
+impl std::error::Error for ReportError {}
+use crate::evidence::{
+    Artifact, Diagnostic, Evidence, MissingReason, Phase, SafeLabel, SafeRevision,
+    SafeScenarioResult, SafeValue, StepEvidence, StepPayload, StepStatus, TEXT_LIMIT,
+};
+use std::{fmt::Write as _, io::Read as _, time::Duration};
+
+/// Generate the ID before opening evidence. On collision, never reuse the old directory.
+pub fn new_run_id() -> Result<String, ReportError> {
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|_| ReportError::RandomUnavailable)?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
+#[derive(Clone, Debug)]
+pub enum BindingLabel {
+    Profile(SafeLabel),
+    Http,
+    BrowserFixture(SafeLabel),
+}
+
+#[derive(Clone, Debug)]
+pub struct SuiteRow {
+    pub id: SafeLabel,
+    pub binding: Option<BindingLabel>,
+    /// None for an excluded suite; a cancelled selected suite is blocked.
+    pub verdict: Option<Status>,
+    pub elapsed: Option<Duration>,
+    pub diagnostic: Option<Diagnostic>,
+    pub cleanup: Cleanup,
+    pub scenarios: Vec<SafeScenarioResult>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RunSummary {
+    pub run_id: SafeLabel,
+    pub selector: SafeLabel,
+    pub verdict: Status,
+    pub elapsed: Duration,
+    pub start_revision: Option<SafeRevision>,
+    pub end_revision: Option<SafeRevision>,
+    pub suites: Vec<SuiteRow>,
+    pub diagnostic: Option<Diagnostic>,
+    /// A runner error, such as missing end provenance, does not replace the verdict.
+    pub runner_error: Option<Diagnostic>,
+}
+
+pub fn safe_revision(root: &Path) -> Result<SafeRevision, Diagnostic> {
+    revision(root)
+        .map(|rev| SafeRevision::from(&rev))
+        .map_err(|_| Diagnostic::ProvenanceUnavailable)
+}
+
+/// Render before calling `finish`, so even a commit failure keeps the observed verdict and steps.
+/// Pass `None` when evidence could not be opened.
+pub fn terminal_run(run: &RunSummary, evidence: Option<&Evidence>) -> String {
+    render(run, evidence, false)
+}
+
+/// Pass the result of `finish` (or the open error). Never look up a previous report.
+pub fn terminal_report(result: Result<&Path, &ReportError>) -> String {
+    match result {
+        Ok(path) => {
+            let path = format!("{path:?}");
+            if path.len() > 4096 {
+                "Report saved (display path truncated)\n".into()
+            } else {
+                format!("Report: {path}\n")
+            }
+        }
+        Err(error) => format!("Report error: {error}; no fresh report path\n"),
+    }
+}
+
+pub fn finish(evidence: Evidence, run: &RunSummary) -> Result<PathBuf, ReportError> {
+    if evidence.run_id != run.run_id.as_str() {
+        return Err(ReportError::RunMismatch);
+    }
+    let text = render(run, Some(&evidence), true);
+    evidence.commit(&text)
+}
+
+fn status(status: StepStatus) -> &'static str {
+    match status {
+        StepStatus::Pass => "pass",
+        StepStatus::Fail => "fail",
+        StepStatus::Blocked => "blocked",
+        StepStatus::NotRun => "not_run",
+    }
+}
+
+fn elapsed(value: Option<Duration>) -> String {
+    value.map_or_else(
+        || "unavailable".into(),
+        |time| format!("{} ms", time.as_millis()),
+    )
+}
+
+fn assertion(
+    line: &mut String,
+    detail: Option<SafeValue>,
+    expected: Option<SafeValue>,
+    actual: Option<SafeValue>,
+) {
+    for (key, value) in [
+        ("detail", detail),
+        ("expected", expected),
+        ("actual", actual),
+    ] {
+        if let Some(value) = value {
+            let _ = write!(line, "; {key}: {value}");
+        }
+    }
+}
+
+fn step_line(step: &StepEvidence, evidence: &Evidence, markdown: bool, links: bool) -> String {
+    let label = |value| display_label(value, markdown);
+    let key = &step.key;
+    let phase = match step.phase {
+        Phase::Setup => "setup",
+        Phase::Replay => "replay",
+        Phase::Cleanup => "cleanup",
+    };
+    let mut line = format!(
+        "Step {}/{}/{} ({phase}): {}",
+        label(&key.suite_id),
+        label(&key.scenario_id),
+        label(&key.step_id),
+        status(step.status)
+    );
+    if let Some(time) = step.elapsed {
+        let _ = write!(line, "; {}", elapsed(Some(time)));
+    }
+    assertion(&mut line, step.detail, step.expected, step.actual);
+    match &step.payload {
+        StepPayload::None(reason) => {
+            let _ = write!(line, "; evidence missing: {reason}");
+        }
+        StepPayload::RecipeReported => line.push_str("; recipe-reported (not observed directly)"),
+        StepPayload::Command(cmd) => {
+            let stdin = match cmd.stdin {
+                crate::evidence::StdinMode::Closed => "closed",
+            };
+            let _ = write!(
+                line,
+                "; command spawned; args: {} (values redacted); stdin: {stdin}; stdout: {}; stderr: {}",
+                cmd.argument_count, cmd.stdout, cmd.stderr
+            );
+            for (label, value) in [("exit code", cmd.exit_code), ("signal", cmd.signal)] {
+                if let Some(value) = value {
+                    let _ = write!(line, "; {label}: {value}");
+                }
+            }
+            if cmd.recipe_assertions_verified {
+                line.push_str("; recipe result envelope and exit agreement verified");
+            }
+        }
+        StepPayload::Http { request, response } => {
+            if let Some(req) = request {
+                let _ = write!(
+                    line,
+                    "; request: {} (path masked, {} segments); body: {}",
+                    req.method(),
+                    req.masked_segments(),
+                    req.body
+                );
+                headers(&mut line, req.headers);
+            } else {
+                line.push_str("; request unavailable");
+            }
+            if let Some(res) = response {
+                let _ = write!(line, "; response: {}; body: {}", res.status, res.body);
+                headers(&mut line, res.headers);
+            } else {
+                line.push_str("; response unavailable");
+            }
+        }
+        StepPayload::Browser { action, screenshot } => {
+            let _ = write!(line, "; browser: {action:?}; screenshot: ");
+            match screenshot {
+                Artifact::Missing(reason) => {
+                    let _ = write!(line, "missing ({reason})");
+                }
+                Artifact::Link(link) => match evidence.link(key, link) {
+                    Some(name) if markdown && links => {
+                        let _ = write!(line, "[{name}]({name})");
+                    }
+                    Some(_) => line.push_str("captured locally"),
+                    None => {
+                        let _ = write!(line, "missing ({})", MissingReason::StorageUnavailable);
+                    }
+                },
+            }
+        }
+    }
+    line
+}
+
+fn headers(line: &mut String, headers: crate::evidence::SafeHeaders) {
+    if headers.content_type_present {
+        line.push_str("; Content-Type present");
+    }
+    if headers.content_length_present {
+        line.push_str("; Content-Length present");
+    }
+}
+
+fn display_label(label: &SafeLabel, markdown: bool) -> String {
+    // SafeLabel allows only ASCII ID characters or the wildcard selector.
+    if markdown {
+        label.as_str().replace('_', "\\_").replace('*', "\\*")
+    } else {
+        label.as_str().into()
+    }
+}
+
+fn scenario_line(scenario: &SafeScenarioResult, markdown: bool) -> String {
+    let mut line = format!(
+        "Scenario {}: {}",
+        display_label(&scenario.id, markdown),
+        status(scenario.status)
+    );
+    if let Some(time) = scenario.elapsed {
+        let _ = write!(line, "; {}", elapsed(Some(time)));
+    }
+    if let Some(step) = &scenario.failing_step {
+        let _ = write!(line, "; failing step: {}", display_label(step, markdown));
+    }
+    assertion(
+        &mut line,
+        scenario.detail,
+        scenario.expected,
+        scenario.actual,
+    );
+    line
+}
+
+fn suite_line(suite: &SuiteRow, markdown: bool) -> String {
+    let verdict = suite
+        .verdict
+        .map_or("excluded", |value| status(value.into()));
+    let binding = match &suite.binding {
+        Some(BindingLabel::Profile(id)) => format!("profile {}", display_label(id, markdown)),
+        Some(BindingLabel::Http) => "HTTP target".into(),
+        Some(BindingLabel::BrowserFixture(id)) => {
+            format!("browser fixture {}", display_label(id, markdown))
+        }
+        None => "unavailable".into(),
+    };
+    let mut line = format!(
+        "Suite {}: {verdict}; binding: {binding}; duration: {}; cleanup: {:?}",
+        display_label(&suite.id, markdown),
+        elapsed(suite.elapsed),
+        suite.cleanup
+    );
+    if let Some(diagnostic) = suite.diagnostic {
+        let _ = write!(line, "; {diagnostic}");
+    }
+    line
+}
+
+fn first_error(run: &RunSummary, evidence: Option<&Evidence>, markdown: bool) -> Option<String> {
+    for suite in &run.suites {
+        if let Some(scenario) = suite
+            .scenarios
+            .iter()
+            .find(|s| matches!(s.status, StepStatus::Fail | StepStatus::Blocked))
+        {
+            return Some(scenario_line(scenario, markdown));
+        }
+        if let (Some(Status::Fail | Status::Blocked), Some(diagnostic)) =
+            (suite.verdict, suite.diagnostic)
+        {
+            return Some(diagnostic.to_string());
+        }
+    }
+    if let Some(evidence) = evidence {
+        if let Some(step) = evidence
+            .steps
+            .iter()
+            .chain(&evidence.first_omitted_error)
+            .find(|s| matches!(s.status, StepStatus::Fail | StepStatus::Blocked))
+        {
+            return Some(step_line(step, evidence, markdown, false));
+        }
+    }
+    run.diagnostic.map(|d| d.to_string())
+}
+
+struct Output {
+    text: String,
+    markdown: bool,
+    omitted: usize,
+}
+
+impl Output {
+    fn row(&mut self, line: &str) {
+        let prefix = if self.markdown { "- " } else { "" };
+        if self.omitted > 0 || self.text.len() + prefix.len() + line.len() + 1 > TEXT_LIMIT - 256 {
+            self.omitted = self.omitted.saturating_add(1);
+            return;
+        }
+        let _ = writeln!(self.text, "{prefix}{line}");
+    }
+}
+
+fn render(run: &RunSummary, evidence: Option<&Evidence>, markdown: bool) -> String {
+    let title = if markdown {
+        "# Execution report (version 1)\n\n"
+    } else {
+        ""
+    };
+    let mut out = Output {
+        text: title.into(),
+        markdown,
+        omitted: 0,
+    };
+    let label = |value| display_label(value, markdown);
+    out.row(&format!(
+        "Run {}: {}; selector: {}; duration: {}",
+        label(&run.run_id),
+        status(run.verdict.into()),
+        label(&run.selector),
+        elapsed(Some(run.elapsed))
+    ));
+    if let Some(error) = run.runner_error {
+        out.row(&format!("Runner error: {error}"));
+    }
+    if let Some(error) = first_error(run, evidence, markdown) {
+        out.row(&format!("First issue: {error}"));
+    }
+    if let Some(diagnostic) = run.diagnostic {
+        out.row(&format!("Run diagnostic: {diagnostic}"));
+    }
+    for (when, rev) in [("Start", &run.start_revision), ("End", &run.end_revision)] {
+        out.row(&match rev {
+            Some(rev) => format!(
+                "{when} Git: {}; branch: {}; {}",
+                rev.commit().unwrap_or("unavailable"),
+                rev.branch.as_ref().map_or_else(|| "detached".into(), label),
+                if rev.clean { "clean" } else { "dirty" }
+            ),
+            None => format!("{when} Git: unavailable"),
+        });
+    }
+    for suite in &run.suites {
+        out.row(&suite_line(suite, markdown));
+        for scenario in &suite.scenarios {
+            out.row(&scenario_line(scenario, markdown));
+        }
+    }
+    if let Some(evidence) = evidence {
+        for step in &evidence.steps {
+            out.row(&step_line(step, evidence, markdown, true));
+        }
+    }
+    let steps = evidence.map_or(0, |e| e.omitted);
+    if steps > 0 || out.omitted > 0 {
+        let _ = writeln!(
+            out.text,
+            "\nTruncated: {steps} step records omitted at capture; {} rows omitted at render.",
+            out.omitted
+        );
+    }
+    out.text
 }
