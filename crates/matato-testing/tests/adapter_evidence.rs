@@ -32,7 +32,7 @@ fn render(evidence: &Evidence, outcome: SuiteOutcome) -> String {
                 id: SafeLabel::id("checkout"),
                 binding: None,
                 verdict: Some(Status::Blocked),
-                elapsed: Duration::ZERO,
+                elapsed: Some(Duration::ZERO),
                 diagnostic: outcome.diagnostic,
                 cleanup: outcome.cleanup,
                 scenarios: outcome.scenarios,

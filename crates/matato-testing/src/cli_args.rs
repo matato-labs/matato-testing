@@ -65,8 +65,8 @@ fn execute<'a>(selector: &'a str, flags: &[&'a str]) -> Result<ExecuteArgs<'a>, 
     let mut profile = None;
     let mut url = None;
     let mut fixture = None;
-    let mut pairs = flags.chunks_exact(2);
-    for pair in &mut pairs {
+    let (pairs, remainder) = flags.as_chunks::<2>();
+    for pair in pairs {
         let slot = match pair[0] {
             "--root" => &mut root,
             "--profile" => &mut profile,
@@ -78,7 +78,7 @@ fn execute<'a>(selector: &'a str, flags: &[&'a str]) -> Result<ExecuteArgs<'a>, 
             return Err("each execute option requires one nonempty value and can appear only once");
         }
     }
-    if !pairs.remainder().is_empty() {
+    if !remainder.is_empty() {
         return Err("unexpected execute argument; quote '*' to pass a literal wildcard");
     }
     Ok(ExecuteArgs {

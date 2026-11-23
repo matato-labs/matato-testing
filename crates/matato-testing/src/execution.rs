@@ -1,9 +1,14 @@
-//! Selection and scheduling only. MAT-14 supplies provenance projection and
-//! final report persistence; MAT-16/MAT-18 supply evidence-aware dispatch.
+//! Select saved work, dispatch deterministic adapters and finalize local reports.
 
 pub use crate::contract::{Bindings, Resolved, Selection, Selector};
 use crate::{
-    contract::{self, Cleanup, LoadedSuite, RuntimeProfile, Scenario, Status},
+    contract::{self, Cleanup, LoadedSuite, RuntimeProfile, Status},
+    evidence::{
+        Diagnostic, Evidence, Phase, SafeLabel, SafeScenarioResult, StepEvidence, StepKey,
+        StepStatus, SuiteOutcome,
+    },
+    http_replay, replay,
+    report::{self, BindingLabel, RunSummary, SuiteRow},
     runtime::{self, Runtime},
 };
 use std::{
@@ -40,10 +45,7 @@ impl Execution {
         })
     }
 
-    /// Dispatch once per eligible suite, in snapshot order. The caller opens
-    /// evidence before scheduling and always finalizes it after scheduling,
-    /// including invocation errors. Do not dispatch through the V1 observers
-    /// until MAT-18 removes unsanitized stderr and supplies observation capture.
+    /// Dispatch once per eligible suite, in snapshot order.
     pub fn execute<T>(
         &self,
         mut dispatch: impl FnMut(Resolved, &str) -> Observed<T>,
@@ -148,8 +150,7 @@ impl Execution {
     }
 }
 
-/// Opaque until the adapter and shared evidence contracts land. Execution
-/// never copies or renders recipe strings from the legacy result envelope.
+/// A verified adapter verdict and its safe outcome.
 pub struct Observed<T> {
     pub verdict: Status,
     pub outcome: T,
@@ -175,58 +176,189 @@ pub struct Schedule<'a, T> {
     pub rows: Vec<Row<'a, T>>,
 }
 
-pub struct CommandRun<T> {
-    pub scenarios: Vec<(String, Disposition<T>)>,
-    pub cleanup: Cleanup,
-    pub preparation_failed: bool,
-    pub cancelled: bool,
+pub struct Output {
+    pub code: u8,
+    pub summary: String,
+    pub report: String,
 }
 
-/// V1 lifecycle order. The replay closure projects actual observations at the
-/// adapter boundary. MAT-18 must wire lifecycle evidence at prepare/finish.
-pub fn run_command<T>(
-    suite: &LoadedSuite,
+pub fn run(request: ExecuteRequest) -> Result<Output, &'static str> {
+    let started = Instant::now();
+    let execution = Execution::open(request)?;
+    let mut evidence = Evidence::open(&execution.root, &execution.run_id)
+        .map_err(|_| "could not create a fresh report directory; no replay attempted")?;
+    let before = report::safe_revision(&execution.root);
+    let mut run = RunSummary {
+        run_id: SafeLabel::id(&execution.run_id),
+        selector: SafeLabel::selector(execution.selector.label()),
+        verdict: Status::Blocked,
+        elapsed: Duration::ZERO,
+        start_revision: before.as_ref().ok().cloned(),
+        end_revision: None,
+        suites: Vec::new(),
+        diagnostic: None,
+        runner_error: before.err(),
+    };
+    if run.runner_error.is_none() {
+        match execution.execute(|suite, run_id| dispatch(suite, run_id, &mut evidence)) {
+            Ok(schedule) => {
+                run.verdict = schedule.verdict;
+                run.diagnostic = schedule.diagnostic.map(safe_diagnostic);
+                run.suites = schedule.rows.into_iter().map(suite_row).collect();
+            }
+            Err(error) => run.runner_error = Some(safe_diagnostic(error)),
+        }
+        match report::safe_revision(&execution.root) {
+            Ok(after) => run.end_revision = Some(after),
+            Err(error) => run.runner_error = Some(error),
+        }
+    }
+    run.elapsed = started.elapsed();
+    let summary = report::terminal_run(&run, Some(&evidence));
+    let saved = report::finish(evidence, &run);
+    let code = if saved.is_err() || run.runner_error.is_some() {
+        3
+    } else {
+        run.verdict.exit_code()
+    };
+    Ok(Output {
+        code,
+        summary,
+        report: report::terminal_report(saved.as_deref()),
+    })
+}
+
+fn safe_diagnostic(error: &'static str) -> Diagnostic {
+    match error {
+        "execution cancelled" => Diagnostic::Cancelled,
+        "no eligible suites" => Diagnostic::NoEligibleSuites,
+        "ambiguous scenario ID" => Diagnostic::AmbiguousSelector,
+        "unknown suite or scenario ID" => Diagnostic::UnknownSelector,
+        "cannot install cancellation handler" => Diagnostic::SupervisionFailed,
+        "missing or unsafe approval sidecar" => Diagnostic::ApprovalRequired,
+        "unused binding option for selected suite"
+        | "supplied binding does not match the approved binding"
+        | "unknown profile"
+        | "invalid HTTP base URL" => Diagnostic::BindingMismatch,
+        _ if error.contains("requires --") => Diagnostic::MissingBinding,
+        _ if error.contains("approval") || error.contains("approved revision") => {
+            Diagnostic::InvalidApproval
+        }
+        _ => Diagnostic::InvalidManifest,
+    }
+}
+
+fn suite_row(row: Row<'_, (BindingLabel, SuiteOutcome)>) -> SuiteRow {
+    let mut result = SuiteRow {
+        id: SafeLabel::id(&row.selection.suite),
+        binding: None,
+        verdict: Some(Status::Blocked),
+        elapsed: row.elapsed,
+        diagnostic: None,
+        cleanup: Cleanup::NotRequired,
+        scenarios: Vec::new(),
+    };
+    match row.disposition {
+        Disposition::Observed(Observed {
+            verdict,
+            outcome: (binding, outcome),
+        }) => {
+            result.binding = Some(binding);
+            result.verdict = Some(verdict);
+            result.diagnostic = outcome.diagnostic;
+            result.cleanup = outcome.cleanup;
+            result.scenarios = outcome.scenarios;
+        }
+        Disposition::Blocked(error) => result.diagnostic = Some(safe_diagnostic(error)),
+        Disposition::Excluded(_) => {
+            result.verdict = None;
+            result.diagnostic = Some(Diagnostic::ExcludedNoBinding);
+        }
+        Disposition::NotRun => result.diagnostic = Some(Diagnostic::Cancelled),
+    }
+    result
+}
+
+fn dispatch(
+    suite: Resolved,
     run_id: &str,
-    mut replay: impl FnMut(&Scenario, &str, &str) -> Observed<T>,
-) -> Observed<CommandRun<T>> {
+    evidence: &mut Evidence,
+) -> Observed<(BindingLabel, SuiteOutcome)> {
+    let (binding, outcome) = match suite {
+        Resolved::Command(suite) => (
+            BindingLabel::Profile(SafeLabel::id(&suite.profile_id)),
+            run_command(&suite, run_id, evidence),
+        ),
+        Resolved::Http(suite, target) => (
+            BindingLabel::Http,
+            http_replay::run_with_evidence(&suite, &target, None, evidence),
+        ),
+    };
+    let verdict = if outcome.diagnostic.is_some()
+        || outcome.cleanup == Cleanup::Failed
+        || outcome
+            .scenarios
+            .iter()
+            .any(|s| matches!(s.status, StepStatus::Blocked | StepStatus::NotRun))
+    {
+        Status::Blocked
+    } else if outcome
+        .scenarios
+        .iter()
+        .any(|s| s.status == StepStatus::Fail)
+    {
+        Status::Fail
+    } else {
+        Status::Pass
+    };
+    Observed {
+        verdict,
+        outcome: (binding, outcome),
+    }
+}
+
+fn run_command(suite: &LoadedSuite, run_id: &str, evidence: &mut Evidence) -> SuiteOutcome {
     let target = match &suite.profile {
         RuntimeProfile::External { target, .. } | RuntimeProfile::Managed { target, .. } => target,
     };
+    let id = &suite.suite.id;
     let mut runtime = Runtime::new(&suite.profile, run_id);
-    let preparation_failed = runtime.prepare().is_err();
-    let mut verdict = Status::Pass;
-    let mut scenarios = Vec::with_capacity(suite.suite.scenarios.len());
-    for scenario in &suite.suite.scenarios {
-        let (status, disposition) = if preparation_failed || runtime::is_cancelled() {
-            (Status::Blocked, Disposition::NotRun)
-        } else {
-            let observation = replay(scenario, target, run_id);
-            (observation.verdict, Disposition::Observed(observation))
-        };
-        verdict = worst_status(verdict, status);
-        scenarios.push((scenario.id.clone(), disposition));
-    }
+    let preparation = runtime.prepare_with_evidence(id, evidence).err();
+    let scenarios = suite
+        .suite
+        .scenarios
+        .iter()
+        .map(|scenario| {
+            if preparation.is_some() || runtime::is_cancelled() {
+                evidence.record(StepEvidence::not_run(
+                    StepKey::new(id, &scenario.id, "command"),
+                    Phase::Replay,
+                ));
+                return SafeScenarioResult {
+                    id: SafeLabel::id(&scenario.id),
+                    status: StepStatus::NotRun,
+                    elapsed: None,
+                    detail: None,
+                    failing_step: None,
+                    expected: None,
+                    actual: None,
+                };
+            }
+            replay::run_with_evidence(id, scenario, target, run_id, evidence)
+        })
+        .collect();
     let required = runtime.cleanup_required();
-    let cleanup = match (runtime.finish(), required) {
-        (Err(_), _) => Cleanup::Failed,
-        (Ok(()), true) => Cleanup::Passed,
-        (Ok(()), false) => Cleanup::NotRequired,
+    let stop = runtime.finish_with_evidence(id, evidence).err();
+    let cleanup = match (stop, required) {
+        (Some(_), _) => Cleanup::Failed,
+        (None, true) => Cleanup::Passed,
+        (None, false) => Cleanup::NotRequired,
     };
-    let cancelled = runtime::is_cancelled();
-    if preparation_failed || cancelled || cleanup == Cleanup::Failed {
-        verdict = Status::Blocked;
+    SuiteOutcome {
+        scenarios,
+        cleanup,
+        diagnostic: preparation
+            .or(stop)
+            .or_else(|| runtime::is_cancelled().then_some(Diagnostic::Cancelled)),
     }
-    Observed {
-        verdict,
-        outcome: CommandRun {
-            scenarios,
-            cleanup,
-            preparation_failed,
-            cancelled,
-        },
-    }
-}
-
-fn worst_status(a: Status, b: Status) -> Status {
-    if a.exit_code() >= b.exit_code() { a } else { b }
 }

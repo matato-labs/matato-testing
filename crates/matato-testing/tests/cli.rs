@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 
-use matato_testing::contract::{Cleanup, Revision, RunReport, Status};
+use matato_testing::contract::{Cleanup, Status};
 use std::{
     fs::{self, File},
     net::{SocketAddr, TcpStream},
@@ -12,7 +12,6 @@ use std::{
 };
 use tempfile::TempDir;
 
-const LATEST: &str = ".matato-testing/results/order-flow/latest.json";
 const BASELINE: &str = ".matato-testing/results/order-flow/baseline/main.json";
 const SUITE: &str = ".matato-testing/suites/order-flow/suite.json";
 
@@ -81,7 +80,7 @@ impl Pilot {
     fn cli(&self, profile: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_matato-testing"));
         command
-            .args(["run", ".", "order-flow", profile])
+            .args(["execute", "order-flow", "--profile", profile])
             .current_dir(self.root())
             .env("PILOT_STATE_DIR", self.state())
             .env_remove("PILOT_ASSERTION_FAILURE")
@@ -89,35 +88,35 @@ impl Pilot {
         command
     }
 
-    fn publish(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_matato-testing"));
-        command
-            .args(["publish-baseline", ".", "order-flow"])
-            .current_dir(self.root());
-        command
-    }
-
-    fn report(&self, output: Output, status: Status, cleanup: Cleanup) -> RunReport {
+    fn report(&self, output: Output, status: Status, cleanup: Cleanup) -> (PathBuf, String) {
         assert_eq!(
             output.status.code(),
             Some(i32::from(status.exit_code())),
             "{output:?}"
         );
-        assert_eq!(fs::read(self.root().join(LATEST)).unwrap(), output.stdout);
-        let report: RunReport = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(report.status, status);
-        assert_eq!(report.cleanup, cleanup);
-        assert_eq!(report.suite_id, "order-flow");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("order-flow @ "));
-        assert_eq!(
-            report
-                .scenarios
-                .iter()
-                .map(|result| result.scenario_id.as_str())
-                .collect::<Vec<_>>(),
-            ["order.accepted", "order.payment-declined"]
+        let summary = String::from_utf8(output.stdout).unwrap();
+        let path = PathBuf::from(
+            summary
+                .lines()
+                .find_map(|line| line.strip_prefix("Report: "))
+                .unwrap_or_else(|| panic!("{summary}"))
+                .trim_matches('"'),
         );
-        report
+        assert!(path.starts_with(self.root().join(".matato-testing/results/runs")));
+        let report = fs::read_to_string(&path).unwrap();
+        assert!(
+            report.contains(&format!(": {status:?};").to_lowercase()),
+            "{report}"
+        );
+        assert!(
+            report.contains(match cleanup {
+                Cleanup::Passed => "cleanup: Passed",
+                Cleanup::Failed => "cleanup: Failed",
+                Cleanup::NotRequired => "cleanup: NotRequired",
+            }),
+            "{report}"
+        );
+        (path, report)
     }
 
     fn assert_stopped(&self) {
@@ -181,7 +180,8 @@ fn cli_replays_the_http_pilot_and_reports_lifecycle_outcomes() {
             .arg(target.path()),
     );
     let binary = target.path().join("debug/matato-http-pilot");
-    clean_checkout_passes_and_dirty_failed_run_preserves_baseline(Pilot::new(&binary));
+    selectors_and_help_use_only_public_commands(Pilot::new(&binary));
+    clean_checkout_passes_and_failed_run_preserves_baseline(Pilot::new(&binary));
     unavailable_target_blocks_the_suite(Pilot::new(&binary));
     connect_only_target_survives_the_run(Pilot::new(&binary));
     sigint_during_replay_stops_the_owned_target(Pilot::new(&binary));
@@ -218,30 +218,68 @@ fn await_evidence<T>(mut poll: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-fn clean_checkout_passes_and_dirty_failed_run_preserves_baseline(pilot: Pilot) {
-    let expected = Revision {
-        commit: pilot.git(&["rev-parse", "HEAD"]),
-        branch: Some("main".into()),
-        clean: true,
+fn selectors_and_help_use_only_public_commands(pilot: Pilot) {
+    let cli = env!("CARGO_BIN_EXE_matato-testing");
+    let help = success(Command::new(cli).arg("--help"));
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("matato-testing plan "));
+    assert!(help.contains("matato-testing execute "));
+    for removed in ["run", "validate", "publish-baseline"] {
+        assert!(!help.contains(&format!("matato-testing {removed} ")));
+        let output = Command::new(cli)
+            .arg(removed)
+            .current_dir(pilot.root())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3));
+    }
+    let shell = |command: &str| {
+        Command::new("/bin/sh")
+            .args(["-c", command, "shell", cli])
+            .current_dir(pilot.root())
+            .output()
+            .unwrap()
     };
-    let report = pilot.report(
+    assert_eq!(shell("\"$1\" execute *").status.code(), Some(3));
+    let (_, report) = pilot.report(
+        shell("\"$1\" execute '*'"),
+        Status::Blocked,
+        Cleanup::NotRequired,
+    );
+    let suites = report
+        .lines()
+        .filter_map(|line| line.strip_prefix("- Suite "))
+        .map(|row| row.split(':').next().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        suites,
+        [
+            "accepted",
+            "order-flow",
+            "payment-declined",
+            "reviewed-order-guard"
+        ]
+    );
+    assert!(report.contains("no eligible suites"));
+    pilot.assert_stopped();
+}
+
+fn clean_checkout_passes_and_failed_run_preserves_baseline(pilot: Pilot) {
+    let commit = pilot.git(&["rev-parse", "HEAD"]);
+    let (pass_path, pass) = pilot.report(
         pilot.cli("managed").output().unwrap(),
         Status::Pass,
         Cleanup::Passed,
     );
-    assert_eq!(report.profile_id, "managed");
-    assert_eq!(report.start_revision, expected);
-    assert_eq!(report.end_revision, expected);
-    assert!(report.scenarios.iter().all(|s| s.status == Status::Pass));
-    assert!(!pilot.root().join(BASELINE).exists());
+    assert!(pass.contains(&commit));
+    assert!(pass.contains("Scenario order.accepted: pass"));
+    let baseline = pilot.root().join(BASELINE);
+    assert!(!baseline.exists());
+    fs::create_dir_all(baseline.parent().unwrap()).unwrap();
+    fs::write(&baseline, b"historical evidence").unwrap();
     pilot.assert_stopped();
 
-    let baseline = pilot.root().join(BASELINE);
-    let baseline_bytes = fs::read(pilot.root().join(LATEST)).unwrap();
-    success(&mut pilot.publish());
-    assert_eq!(fs::read(&baseline).unwrap(), baseline_bytes);
-    fs::write(pilot.root().join("dirty"), "untracked").unwrap();
-    let report = pilot.report(
+    let (fail_path, fail) = pilot.report(
         pilot
             .cli("managed")
             .env("PILOT_ASSERTION_FAILURE", "1")
@@ -250,41 +288,24 @@ fn clean_checkout_passes_and_dirty_failed_run_preserves_baseline(pilot: Pilot) {
         Status::Fail,
         Cleanup::Passed,
     );
-    let dirty = Revision {
-        clean: false,
-        ..expected
-    };
-    assert_eq!(report.start_revision, dirty);
-    assert_eq!(report.end_revision, dirty);
-    let failure = &report.scenarios[0];
-    assert_eq!(failure.status, Status::Fail);
-    assert_eq!(failure.failing_step.as_deref(), Some("checkout"));
-    assert_eq!(failure.expected.as_deref(), Some("201 order-accepted"));
-    assert_eq!(
-        failure.actual.as_deref(),
-        Some("201 injected-acceptance-fault")
-    );
-    assert_eq!(report.scenarios[1].status, Status::Pass);
-    assert_eq!(fs::read(&baseline).unwrap(), baseline_bytes);
-    let refused = pilot.publish().output().unwrap();
-    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("clean main"));
-    assert_eq!(fs::read(baseline).unwrap(), baseline_bytes);
+    assert_ne!(pass_path, fail_path);
+    assert_eq!(fs::read_to_string(pass_path).unwrap(), pass);
+    assert!(fail.contains("Scenario order.accepted: fail"));
+    assert!(fail.contains("Scenario order.payment-declined: pass"));
+    assert!(fail.contains("recipe-reported"));
+    assert!(!fail.contains("injected-acceptance-fault"));
+    assert_eq!(fs::read(&baseline).unwrap(), b"historical evidence");
     pilot.assert_stopped();
 }
 
 fn unavailable_target_blocks_the_suite(pilot: Pilot) {
-    let report = pilot.report(
+    let (_, report) = pilot.report(
         pilot.cli("unreachable").output().unwrap(),
         Status::Blocked,
         Cleanup::NotRequired,
     );
-    assert!(report.runtime_error.unwrap().contains("readiness"));
-    assert!(
-        report.scenarios.iter().all(
-            |s| s.status == Status::Blocked && s.detail.as_ref().unwrap().contains("readiness")
-        )
-    );
+    assert!(report.contains("readiness"));
+    assert!(report.contains("Scenario order.accepted: not_run"));
     pilot.assert_stopped();
 }
 
@@ -368,14 +389,13 @@ fn replay_http_manifest(pilot: &Pilot, address: SocketAddr) {
     )
     .unwrap();
     let target = format!("http://{address}/");
-    let cli = |action, url: &str| {
+    let cli = |url: &str| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_matato-testing"));
         command
             .current_dir(pilot.root())
-            .args([action, ".", "order-flow", "--url", url]);
+            .args(["execute", "order-flow", "--url", url]);
         command
     };
-    success(&mut cli("validate", &target));
     let mut blocked = suite.clone();
     blocked["scenarios"]
         .as_array_mut()
@@ -391,34 +411,29 @@ fn replay_http_manifest(pilot: &Pilot, address: SocketAddr) {
         serde_json::to_vec(&blocked).unwrap(),
     )
     .unwrap();
-    let run = pilot.report(
-        cli("run", &target).output().unwrap(),
+    let (_, report) = pilot.report(
+        cli(&target).output().unwrap(),
         Status::Blocked,
         Cleanup::NotRequired,
     );
-    assert!(
-        run.scenarios
-            .iter()
-            .all(|s| s.failing_step.as_deref() == Some("check-fixture"))
-    );
+    assert!(report.contains("check-fixture"));
     fs::write(
         pilot.root().join(SUITE),
         serde_json::to_vec(&suite).unwrap(),
     )
     .unwrap();
-    let run = pilot.report(
-        cli("run", &target).output().unwrap(),
+    let (_, report) = pilot.report(
+        cli(&target).output().unwrap(),
         Status::Fail,
         Cleanup::Passed,
     );
-    assert_eq!(run.target_url.as_deref(), Some(target.as_str()));
-    assert_eq!(run.scenarios[0].failing_step.as_deref(), Some("new-cart"));
-    assert_eq!(run.scenarios[1].status, Status::Pass);
-    assert_eq!(pilot.publish().output().unwrap().status.code(), Some(3));
-    let latest = fs::read(pilot.root().join(LATEST)).unwrap();
-    let rejected = cli("run", "file:///tmp").output().unwrap();
-    assert_eq!(rejected.status.code(), Some(3));
-    assert_eq!(fs::read(pilot.root().join(LATEST)).unwrap(), latest);
+    assert!(report.contains("new-cart"));
+    assert!(report.contains("Scenario order.payment-declined: pass"));
+    pilot.report(
+        cli("file:///tmp").output().unwrap(),
+        Status::Blocked,
+        Cleanup::NotRequired,
+    );
 }
 
 fn sigint_during_replay_stops_the_owned_target(pilot: Pilot) {
@@ -475,13 +490,9 @@ fn sigint_during_replay_stops_the_owned_target(pilot: Pilot) {
         .unwrap()
         .read_to_end(&mut output.stderr)
         .unwrap();
-    let report = pilot.report(output, Status::Blocked, Cleanup::Passed);
-    assert!(report.runtime_error.unwrap().contains("cancelled"));
-    assert!(
-        report.scenarios.iter().all(
-            |s| s.status == Status::Blocked && s.detail.as_ref().unwrap().contains("cancelled")
-        )
-    );
+    let (_, report) = pilot.report(output, Status::Blocked, Cleanup::Passed);
+    assert!(report.contains("cancelled"));
+    assert!(report.contains("Scenario order.payment-declined: not_run"));
     assert!(TcpStream::connect_timeout(&address, Duration::from_millis(250)).is_err());
     pilot.assert_stopped();
 }
@@ -490,23 +501,14 @@ fn fixture_blockers_and_malformed_results_do_not_hide_later_outcomes(pilot: Pilo
     pilot.replace_replay(0, "bin/malformed", "printf '%s\\n' '{invalid json'");
     pilot.replace_replay(1, "bin/missing-fixture", r#"printf '%s\n' '{"version":1,"scenario_id":"order.payment-declined","status":"blocked","detail":"No declined-payment fixture is available"}'
 exit 2"#);
-    let report = pilot.report(
+    let (_, report) = pilot.report(
         pilot.cli("managed").output().unwrap(),
         Status::Blocked,
         Cleanup::Passed,
     );
-    assert!(report.runtime_error.is_none());
-    assert!(
-        report.scenarios[0]
-            .detail
-            .as_ref()
-            .unwrap()
-            .contains("invalid replay result JSON")
-    );
-    assert_eq!(
-        report.scenarios[1].detail.as_deref(),
-        Some("No declined-payment fixture is available")
-    );
+    assert!(report.contains("invalid recipe result"));
+    assert!(report.contains("Scenario order.payment-declined: blocked"));
+    assert!(!report.contains("No declined-payment fixture is available"));
     pilot.assert_stopped();
 }
 
@@ -519,16 +521,13 @@ case "$1" in
     stop) exit 42 ;;
 esac"#,
     );
-    let report = pilot.report(
+    let (_, report) = pilot.report(
         pilot.cli("managed").output().unwrap(),
         Status::Blocked,
         Cleanup::Failed,
     );
-    let errors = report.runtime_error.unwrap();
-    assert!(
-        errors.contains("start: exit code 41") && errors.contains("stop: exit code 42"),
-        "{errors}"
-    );
-    assert!(report.scenarios.iter().all(|s| s.status == Status::Blocked));
+    assert!(report.contains("exit code: 41"));
+    assert!(report.contains("exit code: 42"));
+    assert!(report.contains("Scenario order.accepted: not_run"));
     pilot.assert_stopped();
 }
