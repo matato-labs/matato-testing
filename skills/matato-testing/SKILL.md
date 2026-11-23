@@ -10,11 +10,11 @@ Use this skill only when the user invokes it. The slash flows below describe the
 
 ```text
 /matato-testing plan I want to test the order workflow
-/matato-testing execute <suite-or-scenario-id>
+/matato-testing execute order_execution
 /matato-testing execute *
 ```
 
-Arguments in angle brackets are placeholders. See the [CLI guide](../../docs/cli.md) for the draft JSON schema, exact command syntax, and browser limits. See the [HTTP guide](../../docs/http-suites.md) and [V1 command contract](../../docs/v1-contract.md) for recipe formats. Use the consuming Git worktree root with a commit. If it is not the current directory, ask for it and pass `--root`; do not infer it.
+`order_execution` is an example saved ID, not a bundled or approved suite. See the [CLI guide](../../docs/cli.md) for the draft JSON schema, exact command syntax, and browser limits. See the [HTTP guide](../../docs/http-suites.md) and [V1 command contract](../../docs/v1-contract.md) for recipe formats. Use the consuming Git worktree root with a commit. If it is not the current directory, ask for it and pass `--root`; do not infer it.
 
 ## Plan and stage only
 
