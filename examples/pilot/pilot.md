@@ -102,23 +102,25 @@ both scenarios without invoking either recipe.
 
 ## CLI handoff
 
-With a prebuilt CLI and the current directory set to the pilot root, validate
-the checked-in inputs:
+Copy the committed `examples/pilot` tree to a disposable standalone Git
+repository and commit it there. The pilot directory inside the MatatoTesting
+repository is not a Git root. Prebuild again at the standalone root with the
+offline command above. Use a prebuilt MatatoTesting CLI and run from that root.
+Export a private `PILOT_STATE_DIR` for managed runs. For `connect-only`, start the
+fixture yourself and export `PILOT_EXTERNAL_ADDR` instead.
 
 ```sh
-matato-testing validate . order-flow managed
+matato-testing execute order-flow --profile managed
 ```
 
-Select `order-flow` for both recipes, `accepted` or `payment-declined` for one.
-Select `managed`, `connect-only`, or `unreachable` as the runtime profile. The
-suite manifests use the same Rust recipe entry points in all three suites.
-
-For CLI replay, first copy the committed `examples/pilot` tree to a disposable standalone Git repository and
-commit it there. The pilot directory inside the MatatoTesting repository is not
-a Git root. Prebuild again at that standalone root with the offline command
-above. Then `matato-testing run . order-flow managed` reads the committed suite
-and replaces its ignored `latest.json`. Export a private `PILOT_STATE_DIR`
-for managed runs; for connect-only runs, export `PILOT_EXTERNAL_ADDR` instead.
-The CLI should return 1 for
-`PILOT_ASSERTION_FAILURE=1 matato-testing run . order-flow managed` and 2 for
-`matato-testing run . order-flow unreachable`. These commands do not publish a baseline.
+`order-flow` runs both recipes. `accepted` and `payment-declined` are separate
+single-scenario suite IDs that reuse those recipe entry points. The scenario
+IDs also occur in `order-flow`, so use a suite ID to avoid ambiguous lookup.
+These saved V1 command suites replay through `execute`; they are not an
+authoring example for newly approved suites. For the failure example, use
+`PILOT_ASSERTION_FAILURE=1 matato-testing execute order-flow --profile managed`
+(expected exit 1). For the readiness blocker, use
+`matato-testing execute order-flow --profile unreachable` (expected exit 2).
+Read the fresh redacted report at the printed
+`.matato-testing/results/runs/<run-id>/report.md` path. This engineering example
+does not establish human approval.

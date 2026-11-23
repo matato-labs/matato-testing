@@ -5,30 +5,36 @@ Include the port in the URL when needed. The CLI does not build, start, or stop
 the app. Do not use this mode on production or shared data.
 
 ```sh
-matato-testing validate . bot-catalog --url http://localhost:5173
-matato-testing run . bot-catalog --url http://localhost:5173
+matato-testing execute catalog-check --url http://127.0.0.1:18765
 ```
 
-Save one file at `.matato-testing/suites/<suite-id>/suite.json`. A `version: 2`
-suite needs no `project.json`, `plan.md`, executable, or browser tooling.
-Existing version 1 suites continue to use a profile ID and the [V1 contract](v1-contract.md).
+For new suites, draft a `version: 3` manifest with `id`, `kind: "http"`, and
+`recipe` containing the V2 object below with the same ID. Follow the
+[stage and terminal review flow](cli.md#draft-and-review). Save through review
+only. The CLI writes `suite.json` and `approval.json` under
+`.matato-testing/suites/<suite-id>/`. Replay requires the exact approved
+normalized base URL, including its base path. No `project.json`, command
+recipe or browser tooling is needed.
 
-For example, this read-only scenario checks a fresh Matato Pi instance:
+Existing top-level V2 manifests still replay via `execute`. They do not
+require a sidecar, but if one exists it must validate. Do not use the legacy
+shape to author a new saved suite. The example is a V2 recipe object for a
+read-only check against a disposable synthetic catalog:
 
 ```json
 {
   "version": 2,
-  "id": "bot-catalog",
+  "id": "catalog-check",
   "scenarios": [
     {
       "id": "catalog.empty",
       "steps": [
         {
-          "id": "list-bots",
+          "id": "list-items",
           "method": "GET",
-          "path": "/api/ui/agents",
+          "path": "/catalog",
           "status": 200,
-          "json": { "/agents": [] }
+          "json": { "/items": [] }
         }
       ]
     }
@@ -60,12 +66,10 @@ supports no authentication or custom headers.
   resource to delete.
 - `timeout_ms` defaults to 5000 per request (range 1–300000). Checked response
   bodies are limited to 1 MiB. The runner does not retry failed steps.
-- For a reviewed suite, keep the exact approved plan and reference in
-  `"approval": {"revision": 1, "reference": "…", "plan": "…"}`. The
-  reference is review evidence, not an authentication token.
+- Legacy V2 can retain optional inline `approval` with `revision`, `reference`,
+  and `plan`. Inline metadata is not a substitute for a V3 sidecar or new review.
 
-`validate` makes no network requests. `run` requires the consuming Git root.
-It saves the report under `.matato-testing/results/<suite-id>/latest.json`,
-records the target URL, and returns `0` for pass, `1` for assertion failure,
-`2` for blocked (including connection and cleanup errors), or `3` for a CLI
-error. URL runs do not qualify for baseline publication.
+`execute` requires the consuming Git root and preflights before any network
+request. It verifies TLS for HTTPS. Read the fresh redacted run report under
+`.matato-testing/results/runs/<run-id>/report.md`, not a legacy `latest.json`.
+See [execute and report outcomes](cli.md#execute).

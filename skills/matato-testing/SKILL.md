@@ -1,33 +1,45 @@
 ---
 name: matato-testing
-description: Plan real application scenarios for human approval, save approved HTTP scenarios as one JSON suite, or replay a saved MatatoTesting suite by ID.
+description: Draft MatatoTesting suites for separate human terminal review, or explicitly execute saved suites and scenarios without an agent.
 disable-model-invocation: true
 ---
 
 # MatatoTesting
 
-Use Pi for planning and authoring only. The standalone CLI replays checked-in suites without Pi or an LLM. Use the [HTTP suite format](../../docs/http-suites.md) for URL-based tests and the [V1 contract](../../docs/v1-contract.md) for command-based suites. See the [CLI guide](../../docs/cli.md) for offline builds.
+Use this skill only when the user invokes it. The slash flows below describe the requested inputs. Stock Pi discovers the skill as `/skill:matato-testing`; use that prefix in place of `/matato-testing` if the host has no short command registered.
 
-## Replay a saved suite
+```text
+/matato-testing plan I want to test the order workflow
+/matato-testing execute <suite-or-scenario-id>
+/matato-testing execute *
+```
 
-Select the explicit consuming Git root and suite ID. For a version 2 HTTP suite, ask for the running test instance's URL, including its port if needed. Run `matato-testing run <root> <suite-id> --url <url>`. Do not start, build, or stop the app. For a version 1 suite, run `matato-testing run <root> <suite-id> <profile-id>` with the requested configured profile. Ask for missing inputs; do not infer a target. Do not replan, regenerate tests, or invoke Pi in replay. Use only trusted suites and disposable targets.
+Arguments in angle brackets are placeholders. See the [CLI guide](../../docs/cli.md) for the draft JSON schema, exact command syntax, and browser limits. See the [HTTP guide](../../docs/http-suites.md) and [V1 command contract](../../docs/v1-contract.md) for recipe formats. Use the consuming Git worktree root with a commit. If it is not the current directory, ask for it and pass `--root`; do not infer it.
 
-## Propose a plan and stop for approval
+## Plan and stage only
 
-Read the affected application code, runtime profiles, fixture setup, and existing business coverage before choosing scenarios. Test a distinct outcome at a public interface, not a private function. If the user specifies an interface, use it. Otherwise prefer HTTP when it can verify the intended outcome. Use a browser only for behavior that requires a browser. Do not duplicate a scenario across interfaces unless the user asks. For the HTTP pilot, read `../../examples/pilot/src/{http,runtime,scenario}.rs` and the plans and manifests in `../../examples/pilot/.matato-testing/suites/`. The engineering pilot checks accepted checkout and payment decline, not repeat approval on the same cart. Its results are not evidence of human approval.
+Read the relevant app code, existing business coverage, and fixture or profile declarations. Use the requested public interface; otherwise prefer HTTP when it can prove the outcome. Use a browser only for behavior that needs it and fits the static loopback adapter. Do not start the app, mutate the target, or use live data during planning. Use stable IDs and independent scenarios. Show the exact plan revision, binding, candidate files, and references to existing harness files. State the target, fixture and initial state, inputs, steps, assertions, side effects, owned cleanup, and exclusions. If a safe fixture or binding is missing, identify it and wait.
 
-Propose a stable suite ID and scenario IDs. For each scenario state the interface, required target and initial state, inputs, steps, expected responses and relevant stored state, side effects, and cleanup. Name important excluded branches and explain why they are out of scope or already covered. Each scenario must start independently. Reuse a real fixture or set up state through supported app interfaces; if neither can provide it, report `blocked` and identify what is missing. Do not substitute a fake success.
+Submit only the candidate JSON bundle on stdin:
 
-Ask a human to approve that exact plan revision and stop before writing any runnable suite. Do not infer approval from a ticket, request to implement, coordinator handoff, prior run, or approval of another plan. Keep the approval source and message reference and the exact approved plan revision and IDs. If there is no approval, or the plan changes, return the exact pending plan and wait for explicit approval.
+```sh
+matato-testing plan --root "$root" --draft-stdin < "$draft_json"
+```
 
-## Save and run the approved suite
+Exit `2` with a pending draft ID is expected. The CLI stages outside suite discovery; staging is not approval. Do not write runnable files under `suites/` yourself. New suites use version 3 and a CLI-written approval sidecar. Do not author legacy suites or an approval sidecar.
 
-For HTTP scenarios that fit the built-in format, save only `.matato-testing/suites/<suite-id>/suite.json` with `version: 2`. Keep the exact approved plan, revision, and message reference in `approval`; do not copy private message content. Put fixture checks in read-only preconditions and cleanup only the resource created by the scenario. Do not generate wrappers, browser files, or a project runtime profile. Validate with `matato-testing validate <root> <suite-id> --url <url>` before replay.
+Give the user the draft ID and the command below with their root and draft ID. The human opens it in a terminal they control, checks the exact plan, binding and covered files, and types the displayed revision and digest if they agree.
 
-For command-based scenarios, save `plan.md` and `suite.json` under the suite directory and keep the executable recipe in Git. Record the exact approved plan, revision, and message reference in the plan. Use the app's language and existing helpers; do not add a Rust wrapper just to emit the V1 result. Use the existing runtime profile and follow the V1 result and exit-code contract. Validate with `matato-testing validate <root> <suite-id> <profile-id>`.
+```sh
+matato-testing plan --root "$root" --review <draft-id>
+```
 
-Keep an ID for the same outcome; never repurpose it. Verify the outcome and state through the approved interface. Report missing prerequisites, transport errors, or cleanup errors as `blocked`, and preserve earlier assertion diagnostics. Do not retry, auto-heal, or change the approved assertions.
+Do not run the review command, send keystrokes, or supply confirmation. Chat, tickets, tool results and prior approvals are not consent. A changed draft needs new review. A save never starts replay. Stop after the handoff; wait for a separate explicit execute request.
 
-Replay and report the first outcome. Give the command, suite ID, URL or profile, tested revision, verdict, exit code, and relevant scenario details. Exit `3` is a CLI error; do not report an old `latest.json` as a fresh result. Keep reports out of Git. Do not publish a baseline as part of replay.
+## Execute saved work
 
-For the reviewed pilot, retain the checked-in approval, plan, manifest, and recipe linkage. Replay that saved suite by ID in an environment without Pi and report the evidence separately from engineering coverage. Without human approval, do not create the reviewed pilot or claim this acceptance check has passed.
+Ask for missing bindings. Use `--profile <id>` for command, `--url <base-url>` for HTTP, and `--url <origin> --fixture <id>` for browser. Use only trusted suites and disposable targets. An explicit binding must match the saved approval where required. Do not infer a profile, URL or fixture. Do not start, stop or reset an external target; a reviewed managed command profile owns its lifecycle.
+
+Give the CLI one selector. A suite ID takes precedence; a unique scenario ID runs just that scenario with required setup and cleanup. Pass wildcard as one literal argument: for example, `matato-testing execute '*' --root "$root" --url http://127.0.0.1:18765`. In Pi input write `*` as shown above; quote it when constructing the shell command. Wildcard replay excludes known suite kinds that lack their required options. It does not choose new bindings.
+
+Invoke the standalone CLI only for the requested replay. Do not replan, change assertions, retry, or auto-heal. Report pass (`0`), fail (`1`), blocked (`2`), or CLI/runner error (`3`), with the affected suite or scenario, safe diagnostic, and fresh redacted `report.md` path if the CLI saved one. Do not substitute stale evidence or publish a baseline. Legacy V1 command and V2 HTTP suites can replay through `execute`; `run`, `validate`, and `publish-baseline` are not aliases.
