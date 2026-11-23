@@ -34,12 +34,13 @@ impl Problem {
 }
 
 pub fn replay(id: &str) -> std::io::Result<ExitCode> {
-    let rejected = match id {
-        "order.accepted" => false,
-        "order.payment-declined" => true,
+    let run = match id {
+        "order.accepted" => exercise(|address, cart| checkout(address, cart, false)),
+        "order.payment-declined" => exercise(|address, cart| checkout(address, cart, true)),
+        "order.duplicate-checkout" => exercise(duplicate_checkout),
         _ => return Err(std::io::Error::other("unknown pilot scenario")),
     };
-    let (code, mut result) = match exercise(rejected) {
+    let (code, mut result) = match run {
         Ok(()) => (0, json!({"status": "pass"})),
         Err(Problem(code, result)) => (code, result),
     };
@@ -49,7 +50,7 @@ pub fn replay(id: &str) -> std::io::Result<ExitCode> {
     Ok(code.into())
 }
 
-fn exercise(rejected: bool) -> Result<(), Problem> {
+fn exercise(check: impl FnOnce(SocketAddr, &str) -> Result<(), Problem>) -> Result<(), Problem> {
     let address = address().map_err(|error| Problem::blocked("create-cart", error))?;
     let (status, id) = request(address, "POST", "/carts")
         .map_err(|error| Problem::blocked("create-cart", error))?;
@@ -60,7 +61,7 @@ fn exercise(rejected: bool) -> Result<(), Problem> {
         ));
     }
     let cart = format!("/carts/{id}");
-    let outcome = checkout(address, &cart, rejected);
+    let outcome = check(address, &cart);
     if let Err(error) = cleanup(address, &cart) {
         if let Err(Problem(_, ref result)) = outcome {
             eprintln!("checkout before cleanup failure: {result}");
@@ -76,12 +77,44 @@ fn checkout(address: SocketAddr, cart: &str, rejected: bool) -> Result<(), Probl
     } else {
         ("approve", (201, "order-accepted"), "order-accepted")
     };
-    let actual = request(address, "POST", &format!("{cart}/checkout/{payment}"))
-        .map_err(|error| Problem::blocked("checkout", error))?;
-    Problem::check("checkout", actual, expected)?;
-    let actual =
-        request(address, "GET", cart).map_err(|error| Problem::blocked("verify-cart", error))?;
-    Problem::check("verify-cart", actual, (200, persisted))
+    check_response(
+        address,
+        "POST",
+        &format!("{cart}/checkout/{payment}"),
+        "checkout",
+        expected,
+    )?;
+    check_response(address, "GET", cart, "verify-cart", (200, persisted))
+}
+
+fn duplicate_checkout(address: SocketAddr, cart: &str) -> Result<(), Problem> {
+    let path = format!("{cart}/checkout/approve");
+    check_response(
+        address,
+        "POST",
+        &path,
+        "first-checkout",
+        (201, "order-accepted"),
+    )?;
+    check_response(
+        address,
+        "POST",
+        &path,
+        "duplicate-checkout",
+        (409, "already-ordered"),
+    )?;
+    check_response(address, "GET", cart, "verify-cart", (200, "order-accepted"))
+}
+
+fn check_response(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    step: &str,
+    expected: (u16, &str),
+) -> Result<(), Problem> {
+    let actual = request(address, method, path).map_err(|error| Problem::blocked(step, error))?;
+    Problem::check(step, actual, expected)
 }
 
 fn cleanup(address: SocketAddr, cart: &str) -> std::io::Result<()> {
