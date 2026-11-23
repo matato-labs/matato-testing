@@ -360,7 +360,10 @@ impl SafeScenarioResult {
             status: result.status.into(),
             elapsed,
             detail: redact(result.detail.as_deref()),
-            failing_step: result.failing_step.as_deref().map(SafeLabel::id),
+            failing_step: result
+                .failing_step
+                .as_ref()
+                .map(|_| SafeLabel::id("recipe-reported-step")),
             expected: redact(result.expected.as_deref()),
             actual: redact(result.actual.as_deref()),
         }

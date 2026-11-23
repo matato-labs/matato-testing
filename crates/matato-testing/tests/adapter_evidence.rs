@@ -110,7 +110,7 @@ fn command_capture_preserves_verified_verdicts_and_distinguishes_process_errors(
         "exit code: 2",
         "signal: 9",
         "evidence missing: not attempted",
-        "verify-rejection",
+        "recipe-reported-step",
         "recipe-reported (not observed directly)",
     ] {
         assert!(report.contains(observed), "{observed}: {report}");
@@ -118,6 +118,7 @@ fn command_capture_preserves_verified_verdicts_and_distinguishes_process_errors(
     for private in [
         "fixture-private-stderr",
         "fixture-private-program",
+        "verify-rejection",
         "literal $HOME",
         "confirmed",
         "Missing payment fixture",

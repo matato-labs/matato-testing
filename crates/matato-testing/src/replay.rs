@@ -71,10 +71,10 @@ pub fn run_with_evidence(
     });
     if let Ok(result) = result
         && result.status != Status::Pass
-        && let Some(step) = result.failing_step
+        && let Some(step) = &safe.failing_step
     {
         evidence.record(StepEvidence {
-            key: StepKey::new(suite_id, &scenario.id, &step),
+            key: StepKey::new(suite_id, &scenario.id, step.as_str()),
             phase: Phase::Replay,
             elapsed: None,
             status: safe.status,
