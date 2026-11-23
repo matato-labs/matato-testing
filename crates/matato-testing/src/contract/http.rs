@@ -65,6 +65,26 @@ pub fn load_suite(
     target: &str,
 ) -> Result<(PathBuf, HttpSuite, Url), String> {
     validate_id(id)?;
+    let url = base_url(target)?;
+    let root = load::project_root(root)?;
+    if load::requires_saved_loader(&root, id)? {
+        return match load::preflight(
+            &root,
+            id,
+            &super::Bindings {
+                url: Some(target.into()),
+                ..Default::default()
+            },
+        )? {
+            super::Resolved::Http(suite, url) => Ok((root, suite, url)),
+            _ => Err("expected an HTTP suite".into()),
+        };
+    }
+    let suite: HttpSuite = load::json(&root, &format!(".matato-testing/suites/{id}/suite.json"))?;
+    Ok((root, validate_suite(suite, id)?, url))
+}
+
+pub(super) fn base_url(target: &str) -> Result<Url, String> {
     let url = Url::parse(target).map_err(|_| "target must be an absolute HTTP(S) URL")?;
     if !matches!(url.scheme(), "http" | "https")
         || !target.starts_with(&format!("{}://", url.scheme()))
@@ -79,8 +99,10 @@ pub fn load_suite(
             "target must be an HTTP(S) base URL without credentials, query, or fragment".into(),
         );
     }
-    let root = load::project_root(root)?;
-    let suite: HttpSuite = load::json(&root, &format!(".matato-testing/suites/{id}/suite.json"))?;
+    Ok(url)
+}
+
+pub(super) fn validate_suite(suite: HttpSuite, id: &str) -> Result<HttpSuite, String> {
     if suite.version != 2 || suite.id != id || suite.scenarios.is_empty() {
         return Err(
             "HTTP suite must have version 2, a matching ID, and at least one scenario".into(),
@@ -100,7 +122,7 @@ pub fn load_suite(
             .validate()
             .map_err(|e| format!("scenario {}: {e}", scenario.id))?;
     }
-    Ok((root, suite, url))
+    Ok(suite)
 }
 
 impl HttpScenario {
