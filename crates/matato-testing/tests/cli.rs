@@ -322,6 +322,103 @@ fn connect_only_target_survives_the_run(pilot: Pilot) {
             .env("MATATO_TARGET", address.to_string()),
     );
     pilot.assert_stopped();
+    replay_http_manifest(&pilot, address);
+    assert!(server.0.try_wait().unwrap().is_none());
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .proxy(None)
+        .build()
+        .into();
+    for cart in [3, 4] {
+        let response = agent
+            .get(format!("http://{address}/carts/{cart}"))
+            .call()
+            .unwrap();
+        assert_eq!(response.status(), 404, "scenario left cart {cart} behind");
+    }
+}
+
+fn replay_http_manifest(pilot: &Pilot, address: SocketAddr) {
+    fs::remove_file(pilot.root().join(".matato-testing/project.json")).unwrap();
+    fs::remove_file(
+        pilot
+            .root()
+            .join(".matato-testing/suites/order-flow/plan.md"),
+    )
+    .unwrap();
+    let scenario = |id, path, status, text, stored, expected_id| {
+        serde_json::json!({
+            "id": id,
+            "steps": [
+                {"id":"new-cart","method":"POST","path":"/carts","status":201,
+                 "capture":{"name":"cart","pointer":""}, "json":{"":expected_id}},
+                {"id":"checkout","method":"POST","path":path,"status":status,"text":text},
+                {"id":"read-cart","method":"GET","path":"/carts/{cart}","status":200,"text":stored}
+            ],
+            "cleanup":{"id":"delete-cart","method":"DELETE","path":"/carts/{cart}","status":204}
+        })
+    };
+    let suite = serde_json::json!({"version":2,"id":"order-flow","scenarios":[
+        scenario("order.accepted", "/carts/{cart}/checkout/approve", 201, "order-accepted", "order-accepted", 999),
+        scenario("order.payment-declined", "/carts/{cart}/checkout/decline", 422, "payment-declined", "cart-open", 4)
+    ]});
+    fs::write(
+        pilot.root().join(SUITE),
+        serde_json::to_vec(&suite).unwrap(),
+    )
+    .unwrap();
+    let target = format!("http://{address}/");
+    let cli = |action, url: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_matato-testing"));
+        command
+            .current_dir(pilot.root())
+            .args([action, ".", "order-flow", "--url", url]);
+        command
+    };
+    success(&mut cli("validate", &target));
+    let mut blocked = suite.clone();
+    blocked["scenarios"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .for_each(|scenario| {
+            scenario["steps"].as_array_mut().unwrap().insert(0, serde_json::json!({
+            "id":"check-fixture","method":"GET","path":"/ready","status":204,"precondition":true
+        }));
+        });
+    fs::write(
+        pilot.root().join(SUITE),
+        serde_json::to_vec(&blocked).unwrap(),
+    )
+    .unwrap();
+    let run = pilot.report(
+        cli("run", &target).output().unwrap(),
+        Status::Blocked,
+        Cleanup::NotRequired,
+    );
+    assert!(
+        run.scenarios
+            .iter()
+            .all(|s| s.failing_step.as_deref() == Some("check-fixture"))
+    );
+    fs::write(
+        pilot.root().join(SUITE),
+        serde_json::to_vec(&suite).unwrap(),
+    )
+    .unwrap();
+    let run = pilot.report(
+        cli("run", &target).output().unwrap(),
+        Status::Fail,
+        Cleanup::Passed,
+    );
+    assert_eq!(run.target_url.as_deref(), Some(target.as_str()));
+    assert_eq!(run.scenarios[0].failing_step.as_deref(), Some("new-cart"));
+    assert_eq!(run.scenarios[1].status, Status::Pass);
+    assert_eq!(pilot.publish().output().unwrap().status.code(), Some(3));
+    let latest = fs::read(pilot.root().join(LATEST)).unwrap();
+    let rejected = cli("run", "file:///tmp").output().unwrap();
+    assert_eq!(rejected.status.code(), Some(3));
+    assert_eq!(fs::read(pilot.root().join(LATEST)).unwrap(), latest);
 }
 
 fn sigint_during_replay_stops_the_owned_target(pilot: Pilot) {

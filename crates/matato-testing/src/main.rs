@@ -1,9 +1,10 @@
 use matato_testing::{
     baseline,
     contract::{
-        self, Cleanup, LoadedSuite, RunReport, RuntimeProfile, ScenarioResult, Status, VERSION,
+        self, Cleanup, LoadedSuite, Revision, RunReport, RuntimeProfile, ScenarioResult, Status,
+        VERSION, http,
     },
-    replay, report,
+    http_replay, replay, report,
     runtime::{self, Runtime},
 };
 use std::{
@@ -15,6 +16,8 @@ use std::{
 };
 
 const USAGE: &str = "Usage:
+  matato-testing validate <root> <suite-id> --url <url>
+  matato-testing run <root> <suite-id> --url <url>
   matato-testing validate <root> <suite-id> <profile-id>
   matato-testing run <root> <suite-id> <profile-id>
   matato-testing publish-baseline <root> <suite-id>";
@@ -37,12 +40,35 @@ fn main() -> ExitCode {
 fn cli(args: &[&str]) -> Result<u8, String> {
     match args {
         ["--help" | "-h"] => println!("{USAGE}"),
+        ["validate", root, suite, "--url", url] => {
+            http::load_suite(Path::new(root), suite, url)?;
+            println!("valid: {suite} (HTTP)");
+        }
+        ["run", root, suite, "--url", url] => {
+            let (root, suite, target) = http::load_suite(Path::new(root), suite, url)?;
+            return run_report(
+                &root,
+                &suite.id,
+                "url",
+                Some(target.as_str()),
+                || report::revision(&root),
+                || Ok(http_replay::run(&suite, &target)),
+            );
+        }
         ["validate", root, suite, profile] => {
             contract::load(Path::new(root), suite, profile)?;
             println!("valid: {suite} ({profile})");
         }
         ["run", root, suite, profile] => {
-            return run(contract::load(Path::new(root), suite, profile)?);
+            let loaded = contract::load(Path::new(root), suite, profile)?;
+            return run_report(
+                &loaded.root,
+                suite,
+                profile,
+                None,
+                || baseline::revision(&loaded.root, suite, profile),
+                || Ok(execute_suite(&loaded, &run_id()?)),
+            );
         }
         ["publish-baseline", root, suite] => {
             baseline::publish_baseline(Path::new(root), suite)?;
@@ -53,20 +79,31 @@ fn cli(args: &[&str]) -> Result<u8, String> {
     Ok(0)
 }
 
-fn run(loaded: LoadedSuite) -> Result<u8, String> {
-    let start_revision = baseline::revision(&loaded.root, &loaded.suite.id, &loaded.profile_id)?;
-    runtime::install_ctrl_c_handler()?;
+fn run_id() -> Result<String, String> {
     let mut nonce = [0; 16];
     File::open("/dev/urandom")
         .and_then(|mut file| file.read_exact(&mut nonce))
         .map_err(|error| format!("generate run ID: {error}"))?;
-    let run_id = format!("{:032x}", u128::from_be_bytes(nonce));
-    let (scenarios, cleanup, runtime_error) = execute_suite(&loaded, &run_id);
-    let end_revision = baseline::revision(&loaded.root, &loaded.suite.id, &loaded.profile_id)?;
+    Ok(format!("{:032x}", u128::from_be_bytes(nonce)))
+}
+
+fn run_report(
+    root: &Path,
+    suite_id: &str,
+    profile_id: &str,
+    target_url: Option<&str>,
+    revision: impl Fn() -> Result<Revision, String>,
+    execute: impl FnOnce() -> Result<(Vec<ScenarioResult>, Cleanup, Option<String>), String>,
+) -> Result<u8, String> {
+    let start_revision = revision()?;
+    runtime::install_ctrl_c_handler()?;
+    let (scenarios, cleanup, runtime_error) = execute()?;
+    let end_revision = revision()?;
     let report = RunReport {
         version: VERSION,
-        suite_id: loaded.suite.id,
-        profile_id: loaded.profile_id,
+        suite_id: suite_id.into(),
+        profile_id: profile_id.into(),
+        target_url: target_url.map(str::to_owned),
         start_revision,
         end_revision,
         status: report::aggregate(&scenarios, runtime_error.as_deref()),
@@ -74,7 +111,7 @@ fn run(loaded: LoadedSuite) -> Result<u8, String> {
         cleanup,
         scenarios,
     };
-    report::write_latest(&loaded.root, &report)?;
+    report::write_latest(root, &report)?;
     eprintln!("{}", report::terminal_summary(&report));
     io::stdout()
         .write_all(report::json(&report)?.as_bytes())

@@ -209,6 +209,9 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
 /// Atomically replace only this suite's baseline, using its fixed latest report.
 pub fn publish_baseline(root: &Path, suite_id: &str) -> Result<(), String> {
     let run = report::read_latest(root, suite_id)?;
+    if run.target_url.is_some() {
+        return Err("URL runs are not eligible for baseline publication".into());
+    }
     if !clean_main(&run.start_revision) || run.start_revision != run.end_revision {
         return Err("recorded revisions must match on clean main".into());
     }

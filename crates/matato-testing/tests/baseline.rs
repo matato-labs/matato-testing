@@ -73,6 +73,7 @@ fn run(root: &Path, verdict: Status) -> RunReport {
         version: VERSION,
         suite_id: SUITE.into(),
         profile_id: PROFILE.into(),
+        target_url: None,
         start_revision,
         end_revision: revision(root, SUITE, PROFILE).unwrap(),
         status: verdict,

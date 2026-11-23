@@ -13,6 +13,14 @@ cargo install --path crates/matato-testing --root "$work/install" --locked --off
 cli="$work/install/bin/matato-testing"
 ```
 
+To test a running app without fixture scripts, use a [JSON HTTP suite](http-suites.md):
+
+```sh
+matato-testing run <root> <suite-id> --url http://localhost:5173
+```
+
+The rest of this guide covers version 1 command-based suites.
+
 Run the committed HTTP pilot in a separate Git root. It uses only IPv4
 loopback. The pilot directory inside the MatatoTesting checkout is not a Git
 root and cannot be passed directly to `run`.

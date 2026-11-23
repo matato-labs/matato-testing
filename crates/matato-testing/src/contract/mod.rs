@@ -1,3 +1,4 @@
+pub mod http;
 mod load;
 mod result;
 mod version;

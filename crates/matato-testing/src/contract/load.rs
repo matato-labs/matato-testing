@@ -13,12 +13,7 @@ use std::{
 pub fn load(root: &Path, suite_id: &str, profile_id: &str) -> Result<LoadedSuite, String> {
     validate_id(suite_id)?;
     validate_id(profile_id)?;
-    let root = root
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", root.display()))?;
-    if !root.is_dir() {
-        return Err("project root must be a directory".into());
-    }
+    let root = project_root(root)?;
     let directory = format!(".matato-testing/suites/{suite_id}");
     let project: Project = json(&root, ".matato-testing/project.json")?;
     let mut suite: Suite = json(&root, &format!("{directory}/suite.json"))?;
@@ -111,7 +106,17 @@ fn validate_plan(plan: &str, scenarios: &BTreeSet<String>) -> Result<(), String>
     Ok(())
 }
 
-fn json<T: DeserializeOwned>(root: &Path, relative: &str) -> Result<T, String> {
+pub(super) fn project_root(root: &Path) -> Result<PathBuf, String> {
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", root.display()))?;
+    if !root.is_dir() {
+        return Err("project root must be a directory".into());
+    }
+    Ok(root)
+}
+
+pub(super) fn json<T: DeserializeOwned>(root: &Path, relative: &str) -> Result<T, String> {
     serde_json::from_str(&read(root, relative)?).map_err(|e| format!("{relative}: {e}"))
 }
 

@@ -40,6 +40,7 @@ fn run(scenarios: Vec<ScenarioResult>, cleanup: Cleanup, runtime_error: Option<&
         version: VERSION,
         suite_id: SUITE.into(),
         profile_id: "local".into(),
+        target_url: None,
         start_revision: revision(),
         end_revision: revision(),
         status: report::aggregate(&scenarios, runtime_error),
