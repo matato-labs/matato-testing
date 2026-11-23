@@ -1,6 +1,7 @@
 ---
 name: matato-testing
 description: Plan real application scenarios for human approval, turn approved plans into executable Rust recipes, or replay a saved MatatoTesting suite by ID. Use for repeatable business checks against an explicit test fixture.
+disable-model-invocation: true
 ---
 
 # MatatoTesting
