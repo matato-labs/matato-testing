@@ -1,6 +1,21 @@
 # ADR 0003: Approved planning and agent-free execution
 
-Status: Accepted design for MAT-17. This ADR is the implementation contract, not evidence that the commands, browser support, or pilot are operational.
+Status: Accepted design for MAT-17, amended by MAT-21 below. This ADR describes the architecture, not authorization to use a fixture or evidence that a pilot is operational.
+
+## MAT-21 amendment: verify before publication
+
+This section supersedes the human-review and new-suite publication path below. The former review design remains as history and defines the saved V3 compatibility contract. Keep `plan` and `execute`; `plan --draft-stdin` and `plan <request>` only stage. `plan --verify` uses an independent operator fixture policy and does not ask for per-suite confirmation.
+
+```text
+Draft → private stage → exact snapshot + operator policy → full HTTP replay
+      → fresh redacted report → recheck inputs → atomic no-replace publication
+```
+
+The first supported subtype is non-executable V4 HTTP with a V2 recipe on a dedicated numeric loopback fixture. The policy controls exact origin, literal read-only GET paths, and optional bodyless create/delete pairs. The operator vouches for fixture identity and semantics, including that the declared JSON Pointer identifies only the newly created resource and that its DELETE `204` removes its effects. The service checks every request against this policy before replay. It does not follow redirects, infer authorization, or use the planner at replay time. It blocks new opaque command execution and browser candidates: browser process cleanup is not app cleanup. This is a same-user local boundary, not a sandbox or proof of operator identity.
+
+Run every scenario from the covered manifest snapshot through the existing HTTP adapter and evidence writer. Require a complete pass, successful required cleanup and committed fresh report. Bind the receipt to the exact candidate revision, covered files, normalized binding, raw policy digest and run ID. Recheck draft inputs and the policy snapshot before replay, after replay and just before rename. Publish the measured snapshot, not a later reading of staged bytes. `execute` validates the V4 receipt and exact binding offline, then runs the saved steps without an agent. It does not require the historical report or operator policy file; the receipt is integrity evidence, not a signature. V1, V2 and formerly approved V3 remain supported.
+
+After an actual assertion failure without cleanup failure, the agent can ask the service for one new revision and rerun on the same authorized fixture once its owner provides a fresh or reset state. Reuse the exact policy snapshot. The service increments the revision without changing any recipe bytes, including assertions and timing. An attempted revision cannot spawn another. A failed, stale, blocked, interrupted or incomplete run cannot publish. See the [CLI guide](../cli.md#operator-fixture-policy) for policy syntax and supported scope.
 
 ## Decision and dependencies
 

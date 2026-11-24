@@ -1,4 +1,5 @@
 pub mod browser;
+mod command;
 pub mod http;
 mod load;
 mod result;
@@ -14,7 +15,7 @@ use std::{
 };
 
 pub(crate) use load::{
-    Binding, Inputs, Kind, normalized, preflight, saved_identity, validate_candidate,
+    Binding, Inputs, Kind, normalized, preflight, saved_identity, validate_candidate, verified_http,
 };
 pub use load::{Bindings, Resolved, load};
 pub use result::{Cleanup, Revision, RunReport, ScenarioResult, Status};
@@ -148,6 +149,7 @@ pub(crate) struct Identity {
     pub kind: Kind,
     pub scenarios: Vec<String>,
     pub(super) approved: bool,
+    pub(super) verified: bool,
 }
 
 pub(crate) fn identity(bytes: &[u8], id: &str) -> Result<Identity, &'static str> {
@@ -159,9 +161,12 @@ pub(crate) fn identity(bytes: &[u8], id: &str) -> Result<Identity, &'static str>
         (1, None, None, Some(s)) => (Kind::Command, s),
         (2, None, None, Some(s)) => (Kind::Http, s),
         (3, Some(Kind::Browser), None, Some(s)) => (Kind::Browser, s),
-        (3, Some(kind @ (Kind::Command | Kind::Http)), Some(r), None)
-            if r.id == id && r.version == if kind == Kind::Command { 1 } else { 2 } =>
+        (3 | 4, Some(kind @ (Kind::Command | Kind::Http)), Some(r), None)
+            if h.version == 3 || kind == Kind::Http =>
         {
+            if r.id != id || r.version != if kind == Kind::Command { 1 } else { 2 } {
+                return Err("unsupported suite recipe");
+            }
             (kind, r.scenarios)
         }
         _ => return Err("unsupported suite manifest"),
@@ -175,7 +180,8 @@ pub(crate) fn identity(bytes: &[u8], id: &str) -> Result<Identity, &'static str>
     Ok(Identity {
         kind,
         scenarios,
-        approved: h.version == 3,
+        approved: h.version >= 3,
+        verified: h.version == 4,
     })
 }
 
@@ -286,7 +292,7 @@ pub(crate) fn lookup(root: &Path, selector: &Selector) -> Result<Vec<Selection>,
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Approval {
     pub version: u32,
@@ -296,6 +302,8 @@ pub(crate) struct Approval {
     pub plan: String,
     pub files: BTreeSet<String>,
     pub reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixture_policy: Option<String>,
 }
 
 pub(crate) struct CoveredFile {
@@ -308,10 +316,10 @@ pub(crate) fn covered_files(
     id: &str,
     files: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, CoveredFile>, &'static str> {
-    let sidecar = format!("{}/approval.json", suite_dir(id));
+    let approval = format!("{}/approval.json", suite_dir(id));
     let mut covered = BTreeMap::new();
     for name in files {
-        if !normalized(name) || name == &sidecar {
+        if !normalized(name) || name == &approval {
             return Err("invalid covered file path");
         }
         let path = inputs
@@ -377,11 +385,32 @@ pub(crate) fn revision_digest(
         .collect()
 }
 
+pub(crate) fn verification_digest(candidate: &str, policy: &str, run_id: &str) -> String {
+    use ring::digest::{Context, SHA256};
+    let mut hash = Context::new(&SHA256);
+    hash.update(b"matato-testing verification v1\0");
+    hash.update(candidate.as_bytes());
+    hash.update(policy.as_bytes());
+    hash.update(run_id.as_bytes());
+    hash.finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub(crate) fn is_hex_id(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 pub(crate) fn check_candidate_tree(
     tree: &Path,
     prefix: &str,
     covered: &BTreeSet<String>,
-    allow_sidecar: bool,
+    sidecar: Option<&str>,
 ) -> Result<(), &'static str> {
     let mut dirs = vec![(tree.to_owned(), prefix.to_owned())];
     while let Some((dir, prefix)) = dirs.pop() {
@@ -395,7 +424,7 @@ pub(crate) fn check_candidate_tree(
             let kind = entry
                 .file_type()
                 .map_err(|_| "cannot inspect candidate entry")?;
-            if dir.as_path() == tree && name == "approval.json" && kind.is_file() && allow_sidecar {
+            if dir.as_path() == tree && sidecar == Some(name.as_str()) && kind.is_file() {
                 continue;
             }
             if kind.is_dir()

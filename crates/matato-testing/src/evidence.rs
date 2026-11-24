@@ -43,6 +43,12 @@ pub enum Diagnostic {
     InvalidManifest,
     ApprovalRequired,
     InvalidApproval,
+    VerificationRequired,
+    InvalidVerification,
+    UnsupportedCandidate,
+    StaleCandidate,
+    FixturePolicy,
+    CandidateAttempted,
     MissingBinding,
     BindingMismatch,
     ExcludedNoBinding,
@@ -68,6 +74,16 @@ impl fmt::Display for Diagnostic {
             Self::InvalidManifest => "invalid or unsupported suite manifest",
             Self::ApprovalRequired => "suite approval required",
             Self::InvalidApproval => "invalid or mismatched suite approval",
+            Self::VerificationRequired => "suite verification evidence required",
+            Self::InvalidVerification => "invalid or mismatched suite verification",
+            Self::UnsupportedCandidate => {
+                "staged verification supports non-executable version-4 HTTP candidates only"
+            }
+            Self::StaleCandidate => "staged candidate or covered inputs are invalid or changed (including fixture policy)",
+            Self::FixturePolicy => {
+                "invalid operator fixture policy, binding, step scope, or required cleanup"
+            }
+            Self::CandidateAttempted => "candidate already attempted or could not be reserved",
             Self::MissingBinding => "required binding missing",
             Self::BindingMismatch => "binding is invalid or does not match",
             Self::ExcludedNoBinding => "excluded: no binding for this format",

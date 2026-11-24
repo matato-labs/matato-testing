@@ -12,7 +12,7 @@ use crate::{
     runtime::{self, Runtime},
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -187,14 +187,105 @@ pub struct Output {
 }
 
 pub fn run(request: ExecuteRequest) -> Result<Output, &'static str> {
-    let started = Instant::now();
     let execution = Execution::open(request)?;
-    let mut evidence = Evidence::open(&execution.root, &execution.run_id)
+    run_report(
+        &execution.root,
+        &execution.run_id,
+        execution.selector.label(),
+        |run, evidence| match execution.execute(|suite, run_id| dispatch(suite, run_id, evidence)) {
+            Ok(schedule) => {
+                run.verdict = schedule.verdict;
+                run.diagnostic = schedule.diagnostic.map(safe_diagnostic);
+                run.suites = schedule.rows.into_iter().map(suite_row).collect();
+            }
+            Err(error) => run.runner_error = Some(safe_diagnostic(error)),
+        },
+    )
+}
+
+pub(crate) fn run_candidate(
+    root: &Path,
+    run_id: &str,
+    selector: &str,
+    suite: Result<(contract::http::HttpSuite, url::Url), Diagnostic>,
+    still_current: impl Fn() -> bool,
+) -> Result<Output, &'static str> {
+    run_report(root, run_id, selector, |run, evidence| {
+        #[cfg(target_os = "linux")]
+        if runtime::install_ctrl_c_handler().is_err() {
+            run.runner_error = Some(Diagnostic::SupervisionFailed);
+            return;
+        }
+        let (suite, target) = match suite {
+            Ok(pair) => pair,
+            Err(error) => {
+                run.diagnostic = Some(error);
+                return;
+            }
+        };
+        if !still_current() {
+            run.diagnostic = Some(Diagnostic::StaleCandidate);
+            return;
+        }
+        let required = suite.scenarios.iter().any(|s| s.cleanup.is_some());
+        let count = suite.scenarios.len();
+        let selection = Selection {
+            suite: suite.id.clone(),
+            scenario: None,
+        };
+        let start = Instant::now();
+        let observed = dispatch(Resolved::Http(suite, target), run_id, evidence);
+        let mut row = suite_row(Row {
+            selection: &selection,
+            disposition: Disposition::Observed(observed),
+            elapsed: Some(start.elapsed()),
+        });
+        let diagnostic = candidate_diagnostic(&row, count, required, still_current());
+        run.verdict = row.verdict.unwrap_or(Status::Blocked);
+        if let Some(error) = diagnostic {
+            run.diagnostic = Some(error);
+            run.verdict = Status::Blocked;
+            row.verdict = Some(Status::Blocked);
+        }
+        run.suites.push(row);
+    })
+}
+
+fn candidate_diagnostic(
+    row: &SuiteRow,
+    count: usize,
+    cleanup_required: bool,
+    current: bool,
+) -> Option<Diagnostic> {
+    if runtime::is_cancelled() {
+        Some(Diagnostic::Cancelled)
+    } else if !current {
+        Some(Diagnostic::StaleCandidate)
+    } else if row.verdict == Some(Status::Pass) && (count == 0 || row.scenarios.len() != count) {
+        Some(Diagnostic::InvalidManifest)
+    } else if row.verdict == Some(Status::Pass)
+        && cleanup_required
+        && row.cleanup != Cleanup::Passed
+    {
+        Some(Diagnostic::CleanupFailed)
+    } else {
+        None
+    }
+}
+
+fn run_report(
+    root: &Path,
+    run_id: &str,
+    selector: &str,
+    perform: impl FnOnce(&mut RunSummary, &mut Evidence),
+) -> Result<Output, &'static str> {
+    let started = Instant::now();
+    let mut evidence = Evidence::open(root, run_id)
         .map_err(|_| "could not create a fresh report directory; no replay attempted")?;
-    let before = report::safe_revision(&execution.root);
+    let before = report::safe_revision(root);
     let mut run = RunSummary {
-        run_id: SafeLabel::id(&execution.run_id),
-        selector: SafeLabel::selector(execution.selector.label()),
+        run_id: SafeLabel::id(run_id),
+        selector: SafeLabel::selector(selector),
         verdict: Status::Blocked,
         elapsed: Duration::ZERO,
         start_revision: before.as_ref().ok().cloned(),
@@ -204,15 +295,8 @@ pub fn run(request: ExecuteRequest) -> Result<Output, &'static str> {
         runner_error: before.err(),
     };
     if run.runner_error.is_none() {
-        match execution.execute(|suite, run_id| dispatch(suite, run_id, &mut evidence)) {
-            Ok(schedule) => {
-                run.verdict = schedule.verdict;
-                run.diagnostic = schedule.diagnostic.map(safe_diagnostic);
-                run.suites = schedule.rows.into_iter().map(suite_row).collect();
-            }
-            Err(error) => run.runner_error = Some(safe_diagnostic(error)),
-        }
-        match report::safe_revision(&execution.root) {
+        perform(&mut run, &mut evidence);
+        match report::safe_revision(root) {
             Ok(after) => run.end_revision = Some(after),
             Err(error) => run.runner_error = Some(error),
         }
@@ -240,6 +324,10 @@ fn safe_diagnostic(error: &'static str) -> Diagnostic {
         "unknown suite or scenario ID" => Diagnostic::UnknownSelector,
         "cannot install cancellation handler" => Diagnostic::SupervisionFailed,
         "missing or unsafe approval sidecar" => Diagnostic::ApprovalRequired,
+        "missing or unsafe verification sidecar" => Diagnostic::VerificationRequired,
+        _ if error.contains("verification") || error.contains("verified revision") => {
+            Diagnostic::InvalidVerification
+        }
         "unused binding option for selected suite"
         | "supplied binding does not match the approved binding"
         | "unknown profile"

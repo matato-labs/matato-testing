@@ -16,7 +16,7 @@ function literalArgs(input: string): string[] | undefined {
 
 export default function (pi: ExtensionAPI) {
   pi.registerCommand("matato-testing", {
-    description: "Draft for human review or execute saved MatatoTesting suites",
+    description: "Plan and verify MatatoTesting HTTP suites or execute saved suites",
     handler: async (args, ctx) => {
       const show = (text: string) => {
         if (ctx.hasUI) ctx.ui.notify(text, "info");
@@ -44,7 +44,7 @@ export default function (pi: ExtensionAPI) {
         show(usage);
         return;
       }
-      // No shell expansion. Only execute reaches the CLI; approval stays in its terminal review.
+      // No shell expansion. The extension calls execute directly without a model.
       const result = await pi.exec("matato-testing", ["execute", ...argv], { cwd: ctx.cwd });
       show([`MatatoTesting exit ${result.code}`, result.stdout.trimEnd(), result.stderr.trimEnd()].filter(Boolean).join("\n"));
     },

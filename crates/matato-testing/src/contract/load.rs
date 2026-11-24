@@ -1,7 +1,7 @@
 use super::{
-    Approval, CommandSpec, Identity, LoadedSuite, MAX_TIMEOUT_MS, Project, RuntimeProfile, Suite,
-    check_candidate_tree, covered_files, identity, revision_digest, suite_dir, validate_id,
-    version::check_version,
+    Approval, CommandSpec, Identity, LoadedSuite, Project, Suite, check_candidate_tree,
+    covered_files, identity, is_hex_id, revision_digest, suite_dir, validate_id,
+    verification_digest, version::check_version,
 };
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -233,7 +233,7 @@ impl Bindings {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Binding {
     Command { profile: String },
@@ -282,6 +282,11 @@ pub(super) fn requires_saved_loader(root: &Path, id: &str) -> Result<bool, Strin
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(_) => return Err("cannot inspect suite directory".into()),
     };
+    match fs::symlink_metadata(directory.join("verification.json")) {
+        Ok(_) => return Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(_) => return Err("cannot inspect verification sidecar".into()),
+    }
     match fs::symlink_metadata(directory.join("approval.json")) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(manifest(root, id)
@@ -342,7 +347,10 @@ fn recipe<T: DeserializeOwned>(
         return serde_json::from_slice(bytes).map_err(|_| invalid);
     }
     let envelope: Envelope<T> = serde_json::from_slice(bytes).map_err(|_| invalid)?;
-    if envelope.version != 3 || envelope.kind != identity.kind || envelope.id != id {
+    if envelope.version != if identity.verified { 4 } else { 3 }
+        || envelope.kind != identity.kind
+        || envelope.id != id
+    {
         return Err(invalid);
     }
     Ok(envelope.recipe)
@@ -408,23 +416,51 @@ pub(crate) fn validate_candidate(
         .map_err(|_| "cannot read candidate manifest")?;
     let header = identity(&bytes, id)?;
     if !header.approved {
-        return Err("new suites must use the version-3 envelope");
+        return Err("candidate must use a version-3 or version-4 envelope");
     }
     let (_, mut required) = materialize(inputs, id, &bytes, &header, binding)?;
     required.insert(path);
     Ok(required)
 }
 
+pub(crate) fn verified_http(
+    bytes: &[u8],
+    id: &str,
+) -> Result<super::http::HttpSuite, &'static str> {
+    let h = identity(bytes, id)?;
+    if !h.verified {
+        return Err("staged verification supports version-4 HTTP only");
+    }
+    super::http::validate_suite(recipe(bytes, &h, id)?, id)
+        .map_err(|_| "invalid HTTP scenario or step")
+}
+
+fn sidecar(h: &Identity) -> &'static str {
+    if h.verified {
+        "verification.json"
+    } else {
+        "approval.json"
+    }
+}
+
 fn saved_approval(
     root: &Path,
     id: &str,
-    required: bool,
+    h: &Identity,
     binding: &Binding,
 ) -> Result<Option<Approval>, &'static str> {
-    let path = format!("{}/approval.json", suite_dir(id));
+    let directory = suite_dir(id);
+    let path = format!("{directory}/{}", sidecar(h));
     let approval = match real_path(root, &path, false) {
         Ok(path) => fs::read(path).map_err(|_| "cannot read approval sidecar")?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound && !required => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !h.approved => {
+            if !matches!(fs::symlink_metadata(root.join(&directory).join("verification.json")), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            {
+                return Err("verification sidecar requires a version-4 manifest");
+            }
+            return Ok(None);
+        }
+        Err(_) if h.verified => return Err("missing or unsafe verification sidecar"),
         Err(_) => return Err("missing or unsafe approval sidecar"),
     };
     let approval: Approval =
@@ -433,6 +469,7 @@ fn saved_approval(
         || approval.revision == 0
         || approval.plan.trim().is_empty()
         || approval.reference.trim().is_empty()
+        || !valid_receipt(h, &approval)
     {
         return Err("invalid approval version, revision, plan, or reference");
     }
@@ -440,6 +477,13 @@ fn saved_approval(
         return Err("supplied binding does not match the approved binding");
     }
     Ok(Some(approval))
+}
+
+fn valid_receipt(h: &Identity, approval: &Approval) -> bool {
+    match &approval.fixture_policy {
+        Some(policy) => h.verified && is_hex_id(policy, 64) && is_hex_id(&approval.reference, 32),
+        None => !h.verified,
+    }
 }
 
 fn verify_approval(
@@ -456,21 +500,37 @@ fn verify_approval(
     if !required.is_subset(&approval.files) {
         return Err("approval omits required executable or manifest inputs");
     }
+    if h.verified
+        && approval
+            .files
+            .contains(&format!("{directory}/verification.json"))
+    {
+        return Err("verification sidecar cannot cover itself");
+    }
     if h.approved {
         check_candidate_tree(
             &inputs.root.join(&directory),
             &directory,
             &approval.files,
-            true,
+            Some(sidecar(h)),
         )?;
     }
     let files = covered_files(inputs, id, &approval.files)?;
+    let digest = revision_digest(id, approval, &files);
+    let digest = match &approval.fixture_policy {
+        Some(policy) => verification_digest(&digest, policy, &approval.reference),
+        None => digest,
+    };
     if files[&manifest].bytes != manifest_bytes
         || (h.kind == Kind::Command
             && files[&format!("{directory}/plan.md")].bytes != approval.plan.as_bytes())
-        || revision_digest(id, approval, &files) != approval.digest
+        || digest != approval.digest
     {
-        return Err("suite bytes do not match the approved revision");
+        return Err(if h.verified {
+            "suite bytes do not match the verified revision"
+        } else {
+            "suite bytes do not match the approved revision"
+        });
     }
     Ok(())
 }
@@ -502,7 +562,7 @@ pub(crate) fn preflight(
         },
     };
     binding.normalize()?;
-    let approval = saved_approval(root, id, h.approved, &binding)?;
+    let approval = saved_approval(root, id, &h, &binding)?;
     let inputs = if approval.is_none() {
         Inputs::legacy(root)
     } else {
@@ -604,96 +664,4 @@ fn contained(root: &Path, relative: &Path, directory: bool) -> Result<PathBuf, S
         ));
     }
     Ok(path)
-}
-
-impl CommandSpec {
-    fn validate(&self) -> Result<(), String> {
-        if !(1..=MAX_TIMEOUT_MS).contains(&self.timeout_ms) {
-            return Err(format!("timeout_ms must be in 1..={MAX_TIMEOUT_MS}"));
-        }
-        if self.args.iter().any(|arg| arg.contains('\0')) {
-            return Err("args must not contain NUL".into());
-        }
-        command_path(&self.program, false)?;
-        command_path(&self.cwd, true)?;
-        Ok(())
-    }
-
-    fn resolve(&mut self, inputs: &Inputs<'_>) -> Result<(), String> {
-        self.validate()?;
-        self.program = resolve_path(inputs, &self.program, false)?;
-        self.cwd = resolve_path(inputs, &self.cwd, true)?;
-        Ok(())
-    }
-}
-
-fn command_path(path: &Path, directory: bool) -> Result<&str, String> {
-    let value = path.to_str().ok_or("command path must be UTF-8")?;
-    if !(normalized(value) || directory && value == ".") {
-        return Err(format!(
-            "command path must be normalized and root-relative: {value:?}"
-        ));
-    }
-    Ok(value)
-}
-
-fn resolve_path(inputs: &Inputs<'_>, path: &Path, directory: bool) -> Result<PathBuf, String> {
-    let path = inputs.path(command_path(path, directory)?, directory)?;
-    #[cfg(unix)]
-    if !directory {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = path
-            .metadata()
-            .map_err(|e| format!("{}: {e}", path.display()))?
-            .permissions()
-            .mode();
-        if mode & 0o111 == 0 {
-            return Err(format!("{} is not executable", path.display()));
-        }
-    }
-    Ok(path)
-}
-
-impl RuntimeProfile {
-    fn programs(&self) -> [Option<&CommandSpec>; 3] {
-        match self {
-            Self::Managed {
-                start,
-                readiness,
-                stop,
-                ..
-            } => [Some(start), Some(readiness), Some(stop)],
-            Self::External { readiness, .. } => [None, Some(readiness), None],
-        }
-    }
-
-    fn resolve(&mut self, inputs: &Inputs<'_>) -> Result<(), String> {
-        let (target, commands) = match self {
-            Self::Managed {
-                target,
-                start,
-                readiness,
-                stop,
-            } => (
-                target,
-                [
-                    Some(("start", start)),
-                    Some(("readiness", readiness)),
-                    Some(("stop", stop)),
-                ],
-            ),
-            Self::External { target, readiness } => {
-                (target, [None, Some(("readiness", readiness)), None])
-            }
-        };
-        if target.trim().is_empty() || target.contains('\0') {
-            return Err("target must be nonblank and must not contain NUL".into());
-        }
-        for (role, command) in commands.into_iter().flatten() {
-            command
-                .resolve(inputs)
-                .map_err(|e| format!("{role}: {e}"))?;
-        }
-        Ok(())
-    }
 }

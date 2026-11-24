@@ -34,7 +34,7 @@ fn dispatch(command: Command<'_>) -> Result<u8, &'static str> {
 }
 
 fn execute(args: ExecuteArgs<'_>) -> Result<u8, &'static str> {
-    let output = execution::run(ExecuteRequest {
+    print_output(execution::run(ExecuteRequest {
         root: args.root.into(),
         selector: Selector::parse(args.selector)?,
         bindings: Bindings {
@@ -42,7 +42,10 @@ fn execute(args: ExecuteArgs<'_>) -> Result<u8, &'static str> {
             url: args.url.map(str::to_owned),
             fixture: args.fixture.map(str::to_owned),
         },
-    })?;
+    })?)
+}
+
+fn print_output(output: execution::Output) -> Result<u8, &'static str> {
     println!("{}", output.summary);
     println!("{}", output.report);
     Ok(output.code)
@@ -55,12 +58,15 @@ fn plan(root: &Path, input: PlanInput<'_>) -> Result<u8, &'static str> {
             planning::plan(root, &request, adapter.as_deref().map(Path::new))?
         }
         PlanInput::DraftStdin => PlanOutcome::Pending(planning::stage(root, io::stdin().lock())?),
-        PlanInput::Review(id) => planning::review(root, id)?,
+        PlanInput::Verify { id, policy } => {
+            return print_output(planning::verify(root, id, Path::new(policy))?);
+        }
+        PlanInput::Revise(id) => PlanOutcome::Pending(planning::revise(root, id)?),
     };
     Ok(match outcome {
         PlanOutcome::Pending(id) => {
             println!(
-                "Pending approval. In a human-controlled terminal at the project root, run: matato-testing plan --review {id}"
+                "Staged draft: {id}\nNo replay or publication. Verification requires an independent operator fixture policy."
             );
             2
         }
@@ -69,10 +75,6 @@ fn plan(root: &Path, input: PlanInput<'_>) -> Result<u8, &'static str> {
                 "Planning unavailable: configure MATATO_PLANNER with an absolute executable path."
             );
             2
-        }
-        PlanOutcome::Saved(id) => {
-            println!("Saved approved suite: {id}");
-            0
         }
     })
 }

@@ -1,20 +1,22 @@
-//! CLI-independent draft staging and direct terminal review.
+//! CLI-independent draft staging and verify-before-publish.
 
 use crate::contract::{
     Approval, Binding, CoveredFile, Inputs, Kind, check_candidate_tree, covered_files, git_root,
-    nonce, normalized, revision_digest, suite_dir, validate_candidate, validate_id,
+    is_hex_id, nonce, normalized, revision_digest, suite_dir, validate_candidate, validate_id,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File, OpenOptions},
-    io::{self, BufRead, BufReader, Read, Write},
+    fs::{self, OpenOptions},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 const MAX_DRAFT: u64 = 4 * 1024 * 1024;
-const REFERENCE: &str = "direct controlling terminal confirmation";
+mod fixture;
+mod verification;
+pub use verification::{revise, verify};
 type PlanResult<T> = Result<T, &'static str>;
 
 #[derive(Deserialize)]
@@ -42,12 +44,13 @@ struct CandidateFile {
 struct Staged {
     id: String,
     approval: Approval,
+    #[serde(default)]
+    retry: Option<String>,
 }
 
 pub enum PlanOutcome {
     Pending(String),
     MissingPlanner,
-    Saved(String),
 }
 
 /// Pass the configured absolute adapter path explicitly; do not search for one.
@@ -62,17 +65,12 @@ pub fn plan(root: &Path, request: &str, adapter: Option<&Path>) -> PlanResult<Pl
     let Some(draft) = ask_adapter(&root, request, adapter)? else {
         return Ok(PlanOutcome::MissingPlanner);
     };
-    let id = stage_draft(&root, draft)?;
-    review_draft(&root, &id)
+    stage_draft(&root, draft, None).map(PlanOutcome::Pending)
 }
 
 pub fn stage(root: &Path, input: impl Read) -> PlanResult<String> {
     let root = git_root(root)?;
-    stage_draft(&root, decode_draft(input)?)
-}
-
-pub fn review(root: &Path, id: &str) -> PlanResult<PlanOutcome> {
-    review_draft(&git_root(root)?, id)
+    stage_draft(&root, decode_draft(input)?, None)
 }
 
 fn decode_draft(input: impl Read) -> PlanResult<Draft> {
@@ -81,12 +79,16 @@ fn decode_draft(input: impl Read) -> PlanResult<Draft> {
 }
 
 fn read_draft_bytes(input: impl Read) -> PlanResult<Vec<u8>> {
+    read_bounded(input, MAX_DRAFT)
+}
+
+fn read_bounded(input: impl Read, limit: u64) -> PlanResult<Vec<u8>> {
     let mut bytes = Vec::new();
     input
-        .take(MAX_DRAFT + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "cannot read draft bundle")?;
-    if bytes.len() as u64 > MAX_DRAFT {
+    if bytes.len() as u64 > limit {
         return Err("draft bundle is too large");
     }
     Ok(bytes)
@@ -163,7 +165,7 @@ fn ask_adapter(root: &Path, request: &str, adapter: &Path) -> PlanResult<Option<
     }
 }
 
-fn stage_draft(root: &Path, mut draft: Draft) -> PlanResult<String> {
+fn stage_draft(root: &Path, mut draft: Draft, retry: Option<String>) -> PlanResult<String> {
     validate_id(&draft.id).map_err(|_| "invalid draft suite ID")?;
     if draft.revision == 0
         || draft.plan.trim().is_empty()
@@ -176,14 +178,14 @@ fn stage_draft(root: &Path, mut draft: Draft) -> PlanResult<String> {
     let id = nonce()?;
     let dir = parent.join(&id);
     create_dir(&dir, true).map_err(|_| "cannot create private draft directory")?;
-    if let Err(error) = write_staged(root, &dir, draft) {
+    if let Err(error) = write_staged(root, &dir, draft, retry) {
         fs::remove_dir_all(dir).map_err(|_| "cannot remove incomplete draft")?;
         return Err(error);
     }
     Ok(id)
 }
 
-fn write_staged(root: &Path, dir: &Path, draft: Draft) -> PlanResult<()> {
+fn write_staged(root: &Path, dir: &Path, draft: Draft, retry: Option<String>) -> PlanResult<()> {
     let destination = suite_dir(&draft.id);
     let tree = dir.join("candidate");
     check_dir(&tree, true, true)?;
@@ -199,7 +201,7 @@ fn write_staged(root: &Path, dir: &Path, draft: Draft) -> PlanResult<()> {
         }
     }
     for (path, file) in draft.files {
-        if !normalized(&path) || path == "approval.json" {
+        if !normalized(&path) || matches!(path.as_str(), "approval.json" | "verification.json") {
             return Err("invalid candidate file path");
         }
         let mut parts = path.split('/').peekable();
@@ -223,12 +225,14 @@ fn write_staged(root: &Path, dir: &Path, draft: Draft) -> PlanResult<()> {
         plan: draft.plan,
         files,
         reference: String::new(),
+        fixture_policy: None,
     };
     let covered = draft_material(&inputs, &draft.id, &approval)?;
     approval.digest = revision_digest(&draft.id, &approval, &covered);
     let metadata = serde_json::to_vec(&Staged {
         id: draft.id,
         approval,
+        retry,
     })
     .map_err(|_| "cannot encode staged draft")?;
     write_new(&dir.join("draft.json"), &metadata, false)
@@ -251,7 +255,7 @@ fn draft_store(root: &Path, create: bool) -> PlanResult<PathBuf> {
 }
 
 fn read_staged(root: &Path, id: &str) -> PlanResult<(Staged, PathBuf)> {
-    if id.len() != 32 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if !is_hex_id(id, 32) {
         return Err("invalid staged draft ID");
     }
     let dir = draft_store(root, false)?.join(id);
@@ -267,6 +271,8 @@ fn read_staged(root: &Path, id: &str) -> PlanResult<(Staged, PathBuf)> {
     if staged.approval.version != 1
         || staged.approval.revision == 0
         || !staged.approval.reference.is_empty()
+        || staged.approval.fixture_policy.is_some()
+        || !is_hex_id(&staged.approval.digest, 64)
     {
         return Err("invalid pending draft metadata");
     }
@@ -300,139 +306,12 @@ fn recheck(root: &Path, tree: &Path, staged: &Staged) -> PlanResult<BTreeMap<Str
     if !required.is_subset(&staged.approval.files) {
         return Err("staged draft no longer covers required inputs");
     }
-    check_candidate_tree(tree, &destination, &staged.approval.files, false)?;
+    check_candidate_tree(tree, &destination, &staged.approval.files, None)?;
     let files = draft_material(&inputs, &staged.id, &staged.approval)?;
     if revision_digest(&staged.id, &staged.approval, &files) != staged.approval.digest {
         return Err("draft or referenced files changed; stage a new draft");
     }
     Ok(files)
-}
-
-fn review_draft(root: &Path, id: &str) -> PlanResult<PlanOutcome> {
-    let (staged, tree) = read_staged(root, id)?;
-    let covered = recheck(root, &tree, &staged)?;
-    if let Some(consent) = terminal_review(&staged, &covered)? {
-        let saved = save_approved(root, &tree, staged, consent)?;
-        return Ok(PlanOutcome::Saved(saved));
-    }
-    Ok(PlanOutcome::Pending(id.into()))
-}
-
-struct Consent {
-    revision: u32,
-    digest: String,
-}
-
-fn terminal_review(
-    staged: &Staged,
-    covered: &BTreeMap<String, CoveredFile>,
-) -> PlanResult<Option<Consent>> {
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (staged, covered);
-        Ok(None)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd;
-        let Ok(mut tty) = OpenOptions::new().read(true).write(true).open("/dev/tty") else {
-            return Ok(None);
-        };
-        let fd = tty.as_raw_fd();
-        // SAFETY: fd is owned by tty and remains open for this check.
-        if !unsafe { libc::tcgetpgrp(fd) == libc::getpgrp() } {
-            return Ok(None);
-        }
-        show_review(&mut tty, staged, covered).map_err(|_| "cannot display terminal review")?;
-        // SAFETY: discard input typed before the complete review was displayed.
-        if unsafe { libc::tcflush(fd, libc::TCIFLUSH) } != 0 {
-            return Err("cannot read fresh terminal confirmation");
-        }
-        let approval = &staged.approval;
-        let expected = format!("{} {}", approval.revision, approval.digest);
-        writeln!(
-            tty,
-            "Type {expected} to save; any other input leaves the draft pending:"
-        )
-        .map_err(|_| "cannot display terminal prompt")?;
-        let mut answer = String::new();
-        BufReader::new(tty.take(128))
-            .read_line(&mut answer)
-            .map_err(|_| "cannot read terminal confirmation")?;
-        Ok(
-            (answer.strip_suffix('\n') == Some(expected.as_str())).then(|| Consent {
-                revision: approval.revision,
-                digest: approval.digest.clone(),
-            }),
-        )
-    }
-}
-
-fn show_review(
-    tty: &mut File,
-    staged: &Staged,
-    covered: &BTreeMap<String, CoveredFile>,
-) -> io::Result<()> {
-    let approval = &staged.approval;
-    writeln!(
-        tty,
-        "Suite: {}\nRevision: {}\nDigest: {}\nExact binding: {:?}",
-        staged.id, approval.revision, approval.digest, approval.binding
-    )?;
-    writeln!(
-        tty,
-        "Review target, fixtures, initial state, inputs, steps, assertions, side effects, cleanup, and exclusions."
-    )?;
-    writeln!(tty, "Plan (escaped UTF-8, one quoted string per line):")?;
-    show_text(tty, &approval.plan)?;
-    for (path, file) in covered {
-        writeln!(tty, "File: {path:?}; executable: {}", file.executable)?;
-        match std::str::from_utf8(&file.bytes) {
-            Ok(text) => show_text(tty, text)?,
-            Err(_) => {
-                for chunk in file.bytes.chunks(32) {
-                    for byte in chunk {
-                        write!(tty, "{byte:02x}")?;
-                    }
-                    writeln!(tty)?;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn show_text(tty: &mut File, text: &str) -> io::Result<()> {
-    if text.is_empty() {
-        return writeln!(tty, "\"\"");
-    }
-    for line in text.split_inclusive('\n') {
-        writeln!(tty, "{line:?}")?;
-    }
-    Ok(())
-}
-
-fn save_approved(
-    root: &Path,
-    tree: &Path,
-    mut staged: Staged,
-    consent: Consent,
-) -> PlanResult<String> {
-    if consent.revision != staged.approval.revision || consent.digest != staged.approval.digest {
-        return Err("confirmation does not match the staged revision");
-    }
-    check_dir(&root.join(".matato-testing/suites"), true, false)?;
-    recheck(root, tree, &staged)?;
-    staged.approval.reference = REFERENCE.into();
-    let approval = serde_json::to_vec_pretty(&staged.approval)
-        .map_err(|_| "cannot encode approval sidecar")?;
-    let sidecar = tree.join("approval.json");
-    write_new(&sidecar, &approval, false)?;
-    if let Err(error) = publish_directory(tree, &root.join(suite_dir(&staged.id))) {
-        fs::remove_file(sidecar).map_err(|_| "cannot remove unpublished approval sidecar")?;
-        return Err(error);
-    }
-    Ok(staged.id)
 }
 
 fn check_dir(path: &Path, create: bool, private: bool) -> PlanResult<()> {
@@ -501,7 +380,7 @@ fn publish_directory(source: &Path, dest: &Path) -> PlanResult<()> {
     if io::Error::last_os_error().kind() == io::ErrorKind::AlreadyExists {
         return Err("suite already exists; cannot replace it");
     }
-    Err("cannot atomically publish approved suite")
+    Err("cannot atomically publish verified suite")
 }
 
 #[cfg(not(target_os = "linux"))]

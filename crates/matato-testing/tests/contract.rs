@@ -92,7 +92,7 @@ fn rejects_recipe_symlink_outside_project() {
 }
 
 #[test]
-fn planning_stages_a_draft_but_execution_requires_the_approved_manifest() {
+fn staging_is_not_execution_and_saved_v3_still_requires_exact_approval() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     for args in [
@@ -152,6 +152,31 @@ fn planning_stages_a_draft_but_execution_requires_the_approved_manifest() {
     assert_eq!(schedule.verdict, Status::Blocked);
     assert!(
         matches!(schedule.rows[0].disposition, Disposition::Blocked(reason) if reason.contains("approval"))
+    );
+    // Sidecar uses the pre-MAT-21 digest for the exact V3 bytes and binding above.
+    fs::write(suite.with_file_name("approval.json"), json!({
+        "version":1,"revision":1,"digest":"0ef735e593bf0e30192a1d23ca66deb6644c610c75ba83065aaefcaa899782a3",
+        "binding":{"kind":"http","url":"http://127.0.0.1:1/"},
+        "plan":"Read fixture readiness.","files":[".matato-testing/suites/order_execution/suite.json"],
+        "reference":"direct controlling terminal confirmation"
+    }).to_string()).unwrap();
+    let schedule = invocation
+        .execute(|_, _| matato_testing::execution::Observed {
+            verdict: Status::Pass,
+            outcome: (),
+        })
+        .unwrap();
+    assert!(matches!(
+        schedule.rows[0].disposition,
+        Disposition::Observed(_)
+    ));
+    let bytes = fs::read_to_string(&suite).unwrap();
+    fs::write(&suite, format!("{bytes}\n")).unwrap();
+    let schedule = invocation
+        .execute::<()>(|_, _| panic!("stale V3 dispatched"))
+        .unwrap();
+    assert!(
+        matches!(schedule.rows[0].disposition, Disposition::Blocked(reason) if reason.contains("approved revision"))
     );
 }
 

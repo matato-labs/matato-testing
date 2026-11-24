@@ -11,19 +11,20 @@ Use `target/debug/matato-testing` or put its directory on `PATH`. The only publi
 ```text
 matato-testing plan [--root <git-root>] <request...>
 matato-testing plan [--root <git-root>] --draft-stdin
-matato-testing plan [--root <git-root>] --review <draft-id>
+matato-testing plan [--root <git-root>] --verify <draft-id> --fixture-policy <file>
+matato-testing plan [--root <git-root>] --revise <draft-id>
 matato-testing execute <id|'*'> [--root <git-root>] [--profile <id>] [--url <base-url>] [--fixture <id>]
 ```
 
 `--root` defaults to the current directory only. It must be the consuming Git worktree root and have a commit. Ignore `.matato-testing/drafts/` and `.matato-testing/results/` in that repository.
 
-## Draft and review
+## Draft and verify
 
 Load this repository as a [local Pi package](https://pi.dev/docs/latest/packages) to discover both the skill and short command. In a Pi environment you control, use `pi -e /absolute/path/to/matato-testing` for one session, or configure that directory under `packages` for persistent discovery. Review and trust the package before loading it. The standalone `matato-testing` binary must be on `PATH` for replay.
 
-In interactive Pi or RPC, use `/matato-testing plan I want to test the order workflow`. The extension forwards `plan` to `/skill:matato-testing`; it does not stage, approve, or run a suite itself. In print mode run the standalone CLI or invoke the skill directly. Pi drafts only. It sends the bundle to `plan --draft-stdin`, reports the pending draft ID, and gives the human a `plan --review <draft-id>` command. The human runs review in their own foreground Linux terminal. Do not run it from Pi or pipe approval into it. Chat confirmation, a ticket or a prior review does not count.
+In interactive Pi or RPC, use `/matato-testing plan I want to test the widget workflow`. The extension forwards `plan` to `/skill:matato-testing`; the skill stages the proposal. The operator can verify it directly, or can explicitly authorize the skill to use a named operator-controlled fixture policy for this request. In print mode run the standalone CLI or invoke the skill directly. There is no per-suite review command.
 
-CLI-only `plan <request...>` takes a trusted local adapter via `MATATO_PLANNER` (absolute executable path). It joins the request arguments with spaces. The Linux adapter starts at the consuming root with a cleared environment, takes `{"version":1,"request":"…"}` on stdin, and emits the draft JSON on stdout. The CLI does not look for credentials or default planners. A usable adapter stages the draft, then the CLI offers review if it has a foreground controlling terminal. This is not an execution path.
+CLI-only `plan <request...>` takes a trusted local adapter via `MATATO_PLANNER` (absolute executable path). It joins the request arguments with spaces. The Linux adapter starts at the consuming root with a cleared environment, takes `{"version":1,"request":"…"}` on stdin, and emits the draft JSON on stdout. The CLI does not look for credentials or default planners. A usable adapter only stages the draft. It does not receive an operator policy or have a verification callback. This is not an execution path.
 
 ### Draft bundle
 
@@ -37,16 +38,34 @@ Pass a single UTF-8 JSON object (up to 4 MiB). The example proposes a synthetic 
   "binding": {"kind":"http","url":"http://127.0.0.1:18765"},
   "files": {
     "suite.json": {
-      "content": "{\"version\":3,\"id\":\"health-check\",\"kind\":\"http\",\"recipe\":{\"version\":2,\"id\":\"health-check\",\"scenarios\":[{\"id\":\"health.ok\",\"steps\":[{\"id\":\"health\",\"method\":\"GET\",\"path\":\"/health\",\"status\":200}]}]}}"
+      "content": "{\"version\":4,\"id\":\"health-check\",\"kind\":\"http\",\"recipe\":{\"version\":2,\"id\":\"health-check\",\"scenarios\":[{\"id\":\"health.ok\",\"steps\":[{\"id\":\"health\",\"method\":\"GET\",\"path\":\"/health\",\"status\":200}]}]}}"
     }
   },
   "references": []
 }
 ```
 
-Use a positive `revision` and a plan that states the exact target, fixture, initial state, inputs, steps, assertions, side effects, cleanup, and exclusions. `files` maps suite-relative paths to objects with exact string `content` and optional `executable` (default `false`). `references` is an optional list of normalized root-relative paths to existing harness files outside the new suite. List extra executable inputs the harness depends on. Do not include secrets or `approval.json`. The CLI collects the format's required inputs too, including the command profile and declared command entry points. Command binding is `{"kind":"command","profile":"managed"}`; browser binding is `{"kind":"browser","url":"http://127.0.0.1:18765","fixture":"shop"}`. New command and HTTP manifests use `version: 3`, `id`, `kind`, and a matching inner `recipe` object (V1 or V2). Browser uses a V3 browser manifest directly.
+Use a positive `revision` and state the target, fixture and initial state, inputs, steps, assertions, side effects, cleanup and exclusions. `files` maps suite-relative paths to objects with exact UTF-8 `content`. `references` optionally names existing non-executable input files by normalized root-relative path. Do not include secrets, executable files, `approval.json`, or `verification.json`. Version 4 wraps the existing version-2 HTTP recipe with a matching suite ID. `--draft-stdin` only stages privately under `.matato-testing/drafts/<draft-id>/`, outside `execute` discovery. A valid staged draft, unavailable planner, or blocked verification returns `2`.
 
-`--draft-stdin` only stages privately under `.matato-testing/drafts/<draft-id>/`. It never saves a runnable suite. Review displays the exact plan, binding, covered files, revision, and digest. To accept, type the displayed revision and digest in the controlling terminal after display. The CLI checks the covered material again, writes `approval.json` with version 1, and saves the new suite without overwriting an existing one. A binding or content change requires new review. Plan exit `0` means saved; `2` means pending, declined, or planner unavailable; `3` means invocation or planning error. Nothing runs after staging or approval. Request execution separately.
+### Operator fixture policy
+
+The operator writes this independent JSON file (max 64 KiB) and supplies its path explicitly. Keep it under operator control. It is not part of the draft bundle and must not come from the planner, a prior approval, or a fixture status response.
+
+```json
+{"url":"http://127.0.0.1:18765/","get":["/health"],"resources":{"/widgets":"/id"}}
+```
+
+```sh
+matato-testing plan --verify "$draft_id" --fixture-policy "$operator_policy"
+```
+
+Use a dedicated, disposable synthetic fixture on a numeric HTTP loopback origin with an explicit nondefault port. The draft must match that normalized origin exactly. `get` authorizes literal bodyless GET paths that the operator knows are read-only. `resources` authorizes one bodyless POST per scenario to a listed collection, using the specified response JSON Pointer to capture the ID, and one cleanup DELETE of just that captured resource at `<collection>/{capture}`. By listing a collection, the operator confirms that a successful POST creates a new owned resource only, that the pointer returns its ID, and that an observed DELETE `204` removes it and all its effects. Do not grant a collection without that fixture contract. Omit unused maps or lists. The CLI does not follow redirects, use proxies or credentials, start or reset the fixture, or guess a binding. It rejects undeclared paths and methods, unpaired writes, opaque command candidates, and browser candidates. An unknown created ID, missing required cleanup, or failed DELETE cannot pass. Browser process cleanup is not application cleanup.
+
+This is a same-user local trust boundary: the CLI constrains a draft to the independent policy; it does not authenticate the operator, sandbox the planner, prove that a loopback process is the intended fixture, or protect against a user intentionally rewriting their own checkout. The operator owns fixture identity, initial state and the declared endpoint semantics. No real target or credentials are in scope.
+
+Verification replays every candidate scenario, reports pass (`0`), assertion failure (`1`), blocked (`2`), or runner/report/publication error (`3`). Exit `0` means the suite was saved without replacing an existing suite. The CLI checks the candidate, covered files and exact policy snapshot before and after replay and rechecks before atomic publication. It creates a fresh report; its selector is `verify.<candidate-digest>.<policy-digest>`. `verification.json` records the revision, covered files, exact binding, policy digest and run ID (`reference`), and hashes these together with the candidate digest. Normal saved replay requires the exact binding and intact contents, not Pi, the policy file, or a historical report. Report and receipt are local evidence, not signatures.
+
+An initial staged lineage is allowed one replay and, only after a reported assertion failure with no cleanup failure, one `plan --revise "$draft_id"` followed by one verification of that new ID. The fixture owner must provide a fresh or reset fixture at the same binding; reuse the exact unchanged policy file. The CLI increments the revision and copies the exact candidate contents, including assertions, inputs, and timing. Never re-stage to bypass the limit or retry a blocked run. A different requested test or revised policy needs a new explicit planning request. `execute` does not revise or retry.
 
 ## Execute
 
@@ -58,7 +77,7 @@ Use an exact saved suite or scenario ID. IDs are lower-case ASCII letters and di
 | [HTTP](http-suites.md) | `--url <base-url>` including any base path |
 | Browser | `--url <origin>` (no path beyond `/`) and `--fixture <id>` |
 
-Approved suites require the exact saved binding (using URL normalization). Single selections reject unused options. In Pi use `/matato-testing execute <suite-or-scenario-id>` or `/matato-testing execute *` with the same binding options as the CLI. The extension passes literal arguments directly to the CLI without calling a model. Wrap a whole value with spaces in single or double quotes, for example `/matato-testing execute order_execution --root "/path with spaces" --profile disposable`. There is no shell expansion, escape processing, or concatenation of quoted and unquoted text. To pass an argument containing both quote types, use the standalone CLI. Pass `*` as one argument; quote it in a shell:
+Verified V4 and approved V3 suites require the exact saved binding (using URL normalization). Single selections reject unused options. In Pi use `/matato-testing execute <suite-or-scenario-id>` or `/matato-testing execute *` with the same binding options as the CLI. The extension passes literal arguments directly to the CLI without calling a model. Wrap a whole value with spaces in single or double quotes, for example `/matato-testing execute order_execution --root "/path with spaces" --profile disposable`. There is no shell expansion, escape processing, or concatenation of quoted and unquoted text. To pass an argument containing both quote types, use the standalone CLI. Pass `*` as one argument; quote it in a shell:
 
 ```sh
 matato-testing execute order-flow --profile managed

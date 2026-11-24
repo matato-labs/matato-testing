@@ -1,9 +1,10 @@
-//! Argument parsing only. The services own selection, approval and replay.
+//! Argument parsing only. The services own selection, verification and replay.
 
 pub const USAGE: &str = "Usage:
   matato-testing plan [--root <git-root>] <request...>
   matato-testing plan [--root <git-root>] --draft-stdin
-  matato-testing plan [--root <git-root>] --review <draft-id>
+  matato-testing plan [--root <git-root>] --verify <draft-id> --fixture-policy <file>
+  matato-testing plan [--root <git-root>] --revise <draft-id>
   matato-testing execute <id|'*'> [--root <git-root>] [--profile <id>] [--url <base-url>] [--fixture <id>]";
 
 pub enum Command<'a> {
@@ -15,7 +16,8 @@ pub enum Command<'a> {
 pub enum PlanInput<'a> {
     Request(String),
     DraftStdin,
-    Review(&'a str),
+    Verify { id: &'a str, policy: &'a str },
+    Revise(&'a str),
 }
 
 pub struct ExecuteArgs<'a> {
@@ -44,10 +46,19 @@ fn plan<'a>(args: &[&'a str]) -> Result<Command<'a>, &'static str> {
     };
     let input = match args {
         ["--draft-stdin"] => PlanInput::DraftStdin,
-        ["--review", id] if !id.is_empty() && !id.starts_with('-') => PlanInput::Review(id),
+        ["--verify", id, "--fixture-policy", policy]
+            if !id.starts_with('-') && !policy.is_empty() && !policy.starts_with('-') =>
+        {
+            PlanInput::Verify { id, policy }
+        }
+        ["--revise", id] if !id.starts_with('-') => PlanInput::Revise(id),
         ["--", words @ ..] => request(words)?,
         [first, ..] if !first.starts_with('-') => request(args)?,
-        _ => return Err("expected a planning request, --draft-stdin, or --review <draft-id>"),
+        _ => {
+            return Err(
+                "expected a planning request, --draft-stdin, --verify with --fixture-policy, or --revise",
+            );
+        }
     };
     Ok(Command::Plan { root, input })
 }

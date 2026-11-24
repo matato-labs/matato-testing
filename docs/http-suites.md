@@ -8,13 +8,14 @@ the app. Do not use this mode on production or shared data.
 matato-testing execute catalog-check --url http://127.0.0.1:18765
 ```
 
-For new suites, draft a `version: 3` manifest with `id`, `kind: "http"`, and
+For new suites, draft a `version: 4` manifest with `id`, `kind: "http"`, and
 `recipe` containing the V2 object below with the same ID. Follow the
-[stage and terminal review flow](cli.md#draft-and-review). Save through review
-only. The CLI writes `suite.json` and `approval.json` under
-`.matato-testing/suites/<suite-id>/`. Replay requires the exact approved
-normalized base URL, including its base path. No `project.json`, command
-recipe or browser tooling is needed.
+[stage and verify flow](cli.md#draft-and-verify). Staged verification supports
+only the [operator fixture policy subset](cli.md#operator-fixture-policy) of
+this recipe format. The CLI publishes `suite.json` and `verification.json` after
+full verification. Replay requires the exact saved binding. Existing approved
+V3 suites still require their intact approval sidecar and exact normalized
+base URL, including its base path. No command or browser tooling is needed.
 
 Existing top-level V2 manifests still replay via `execute`. They do not
 require a sidecar, but if one exists it must validate. Do not use the legacy
@@ -67,7 +68,7 @@ supports no authentication or custom headers.
 - `timeout_ms` defaults to 5000 per request (range 1–300000). Checked response
   bodies are limited to 1 MiB. The runner does not retry failed steps.
 - Legacy V2 can retain optional inline `approval` with `revision`, `reference`,
-  and `plan`. Inline metadata is not a substitute for a V3 sidecar or new review.
+  and `plan`. Inline metadata is not a substitute for a V3 approval or V4 verification sidecar.
 
 `execute` requires the consuming Git root and preflights before any network
 request. It verifies TLS for HTTPS. Read the fresh redacted run report under
