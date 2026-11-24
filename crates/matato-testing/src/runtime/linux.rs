@@ -56,7 +56,7 @@ pub(super) fn execute(
         return Err("command cancelled".into());
     }
 
-    let deadline = Instant::now() + Duration::from_millis(spec.timeout_ms);
+    let deadline = Deadline::new(spec.timeout_ms);
     let mut command = Command::new(&spec.program);
     if clear_env {
         command.env_clear();
@@ -89,7 +89,6 @@ pub(super) fn execute(
                 stderr.as_mut().map(|pipe| pipe as &mut dyn Read),
                 pid,
                 deadline,
-                spec.timeout_ms,
                 cancellable,
             )
         });
@@ -164,6 +163,27 @@ impl Stream {
     }
 }
 
+struct Deadline {
+    end: Instant,
+    timeout_ms: u64,
+}
+
+impl Deadline {
+    fn new(timeout_ms: u64) -> Self {
+        Self {
+            end: Instant::now() + Duration::from_millis(timeout_ms),
+            timeout_ms,
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if Instant::now() >= self.end {
+            return Err(format!("command timed out after {} ms", self.timeout_ms));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct Streams {
     stdout: Stream,
@@ -177,8 +197,7 @@ impl Streams {
         stdout: &mut impl Read,
         mut stderr: Option<&mut dyn Read>,
         pid: Pid,
-        deadline: Instant,
-        timeout_ms: u64,
+        deadline: Deadline,
         cancellable: bool,
     ) -> Result<(), String> {
         let mut chunk = [0; 8192];
@@ -187,9 +206,7 @@ impl Streams {
             if cancellable && is_cancelled() {
                 return Err("command cancelled".into());
             }
-            if Instant::now() >= deadline {
-                return Err(format!("command timed out after {timeout_ms} ms"));
-            }
+            deadline.check()?;
             if !exited {
                 exited = has_exited(pid).map_err(|e| format!("observe command exit: {e}"))?;
             }
@@ -211,7 +228,7 @@ impl Streams {
                 return Ok(());
             }
             if n == 0 && m == 0 {
-                pause_until(deadline);
+                pause_until(deadline.end);
             }
         }
     }

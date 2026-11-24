@@ -463,7 +463,8 @@ impl Replay<'_> {
             {
                 outcome = Err(TRANSPORT);
             }
-            let screenshot = capture(page, origin, provision, violated, &key, evidence).await;
+            let reviewed = || reviewed_page(page, origin, provision.screenshot_paths, violated);
+            let screenshot = capture(page, reviewed, &key, evidence).await;
             let (status, detail) = match outcome {
                 Ok(()) => (StepStatus::Pass, None),
                 Err((status, why)) => {
@@ -577,23 +578,21 @@ fn assertion(matched: bool) -> Result<(), Issue> {
     matched.then_some(()).ok_or(MISMATCH)
 }
 
+fn reviewed_page(page: &Page, origin: &Url, paths: &[&str], violated: &AtomicBool) -> bool {
+    safe_page_url(origin, &page.url()).is_some_and(|url| {
+        !violated.load(Ordering::Acquire)
+            && paths
+                .iter()
+                .any(|path| relative_url(origin, path).as_ref() == Some(&url))
+    })
+}
+
 async fn capture(
     page: &Page,
-    origin: &Url,
-    provision: &Provision<'_>,
-    violated: &AtomicBool,
+    reviewed: impl Fn() -> bool,
     key: &StepKey,
     evidence: &mut Evidence,
 ) -> Artifact {
-    let reviewed = || {
-        safe_page_url(origin, &page.url()).is_some_and(|url| {
-            !violated.load(Ordering::Acquire)
-                && provision
-                    .screenshot_paths
-                    .iter()
-                    .any(|path| relative_url(origin, path).as_ref() == Some(&url))
-        })
-    };
     if runtime::is_cancelled() {
         return Artifact::Missing(MissingReason::NotAttempted);
     }

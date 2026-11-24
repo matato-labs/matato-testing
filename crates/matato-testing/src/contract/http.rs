@@ -180,10 +180,10 @@ impl Step {
         if self.text.is_some() && (!self.json.is_empty() || self.capture.is_some()) {
             return Err("text cannot be combined with JSON checks or a capture".into());
         }
-        if let Some(capture) = &self.capture
-            && (self.method != Method::POST
-                || !(200..300).contains(&self.status)
-                || !pointer(&capture.pointer))
+        if !self
+            .capture
+            .as_ref()
+            .is_none_or(|capture| self.valid_capture(capture))
         {
             return Err("captures require a JSON Pointer and a successful POST".into());
         }
@@ -191,6 +191,12 @@ impl Step {
             return Err("json keys must be JSON Pointers".into());
         }
         Ok(())
+    }
+
+    fn valid_capture(&self, capture: &Capture) -> bool {
+        self.method == Method::POST
+            && (200..300).contains(&self.status)
+            && pointer(&capture.pointer)
     }
 }
 

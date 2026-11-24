@@ -126,31 +126,34 @@ impl Execution {
             Ok(suite) => suite,
             Err(error) => return Ok(Disposition::Blocked(error)),
         };
-        if let Some(id) = &item.scenario {
-            let found = match &mut suite {
-                Resolved::Command(suite) => {
-                    suite.suite.scenarios.retain(|scenario| &scenario.id == id);
-                    !suite.suite.scenarios.is_empty()
-                }
-                Resolved::Http(suite, _) => {
-                    suite.scenarios.retain(|scenario| &scenario.id == id);
-                    !suite.scenarios.is_empty()
-                }
-                Resolved::Browser(suite, _) => {
-                    suite.scenarios.retain(|scenario| &scenario.id == id);
-                    !suite.scenarios.is_empty()
-                }
-            };
-            if !found {
-                return Ok(Disposition::Blocked(
-                    "selected scenario no longer in manifest",
-                ));
-            }
+        if let Some(id) = &item.scenario
+            && !retain_scenario(&mut suite, id)
+        {
+            return Ok(Disposition::Blocked(
+                "selected scenario no longer in manifest",
+            ));
         }
         if runtime::is_cancelled() {
             return Ok(Disposition::NotRun);
         }
         Ok(Disposition::Observed(dispatch(suite, &self.run_id)))
+    }
+}
+
+fn retain_scenario(suite: &mut Resolved, id: &str) -> bool {
+    match suite {
+        Resolved::Command(suite) => {
+            suite.suite.scenarios.retain(|scenario| scenario.id == id);
+            !suite.suite.scenarios.is_empty()
+        }
+        Resolved::Http(suite, _) => {
+            suite.scenarios.retain(|scenario| scenario.id == id);
+            !suite.scenarios.is_empty()
+        }
+        Resolved::Browser(suite, _) => {
+            suite.scenarios.retain(|scenario| scenario.id == id);
+            !suite.scenarios.is_empty()
+        }
     }
 }
 

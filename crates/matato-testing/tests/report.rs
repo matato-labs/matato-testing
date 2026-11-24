@@ -367,6 +367,62 @@ mod execute_reports {
         }
     }
 
+    fn record_http_fixture(verdict: Status, evidence: &mut Evidence) -> SuiteRow {
+        let mut row = SuiteRow {
+            id: SafeLabel::id(SUITE),
+            binding: Some(BindingLabel::Http),
+            verdict: Some(verdict),
+            elapsed: None,
+            diagnostic: None,
+            cleanup: Cleanup::Passed,
+            scenarios: Vec::new(),
+        };
+        if verdict == Status::Blocked {
+            row.cleanup = Cleanup::NotRequired;
+            row.diagnostic = Some(Diagnostic::FixtureUnavailable);
+        } else {
+            let mut ignored = result(
+                "order.placed",
+                verdict,
+                Some("\x1b[31m<script>synthetic-secret</script>"),
+            );
+            ignored.failing_step =
+                (verdict == Status::Fail).then(|| "[secret](https://example.invalid)".into());
+            row.scenarios
+                .push(SafeScenarioResult::from_verified_recipe(&ignored, None));
+            let mut observed = step(
+                "create-order",
+                verdict.into(),
+                StepPayload::Http {
+                    request: Some(HttpRequest::observed(
+                        "POST",
+                        "/order/synthetic-secret?token=synthetic-secret",
+                        SafeHeaders::default(),
+                        SafeValue::bytes(Some(24), false),
+                    )),
+                    response: Some(HttpResponse {
+                        status: 201,
+                        headers: SafeHeaders::default(),
+                        body: SafeValue::Truncated,
+                    }),
+                },
+            );
+            if verdict == Status::Fail {
+                observed.detail = Some(SafeValue::Diagnostic(Diagnostic::AssertionMismatch));
+                observed.expected = Some(SafeValue::Number(409));
+                observed.actual = Some(SafeValue::Number(201));
+            }
+            evidence.record(observed);
+            if verdict == Status::Fail {
+                evidence.record(StepEvidence::not_run(
+                    StepKey::new(SUITE, "order.placed", "verify-order"),
+                    Phase::Replay,
+                ));
+            }
+        }
+        row
+    }
+
     #[test]
     fn fresh_human_reports_keep_verdicts_and_safe_diagnostics() {
         let root = tempfile::tempdir().unwrap();
@@ -378,59 +434,7 @@ mod execute_reports {
             let id = new_run_id().unwrap();
             let mut evidence = Evidence::open(root.path(), &id).unwrap();
             let mut run = summary(&id, verdict);
-            let mut row = SuiteRow {
-                id: SafeLabel::id(SUITE),
-                binding: Some(BindingLabel::Http),
-                verdict: Some(verdict),
-                elapsed: None,
-                diagnostic: None,
-                cleanup: Cleanup::Passed,
-                scenarios: Vec::new(),
-            };
-            if verdict == Status::Blocked {
-                row.cleanup = Cleanup::NotRequired;
-                row.diagnostic = Some(Diagnostic::FixtureUnavailable);
-            } else {
-                let mut ignored = result(
-                    "order.placed",
-                    verdict,
-                    Some("\x1b[31m<script>synthetic-secret</script>"),
-                );
-                ignored.failing_step =
-                    (verdict == Status::Fail).then(|| "[secret](https://example.invalid)".into());
-                row.scenarios
-                    .push(SafeScenarioResult::from_verified_recipe(&ignored, None));
-                let mut observed = step(
-                    "create-order",
-                    verdict.into(),
-                    StepPayload::Http {
-                        request: Some(HttpRequest::observed(
-                            "POST",
-                            "/order/synthetic-secret?token=synthetic-secret",
-                            SafeHeaders::default(),
-                            SafeValue::bytes(Some(24), false),
-                        )),
-                        response: Some(HttpResponse {
-                            status: 201,
-                            headers: SafeHeaders::default(),
-                            body: SafeValue::Truncated,
-                        }),
-                    },
-                );
-                if verdict == Status::Fail {
-                    observed.detail = Some(SafeValue::Diagnostic(Diagnostic::AssertionMismatch));
-                    observed.expected = Some(SafeValue::Number(409));
-                    observed.actual = Some(SafeValue::Number(201));
-                }
-                evidence.record(observed);
-                if verdict == Status::Fail {
-                    evidence.record(StepEvidence::not_run(
-                        StepKey::new(SUITE, "order.placed", "verify-order"),
-                        Phase::Replay,
-                    ));
-                }
-            }
-            run.suites.push(row);
+            run.suites.push(record_http_fixture(verdict, &mut evidence));
             let terminal = report::terminal_run(&run, Some(&evidence));
             let path = report::finish(evidence, &run).unwrap();
             assert!(report::terminal_report(Ok(&path)).contains(&id));

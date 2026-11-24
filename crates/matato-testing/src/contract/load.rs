@@ -502,8 +502,7 @@ fn verify_approval(
     id: &str,
     h: &Identity,
     approval: &Approval,
-    mut required: BTreeSet<String>,
-    manifest_bytes: &[u8],
+    (manifest_bytes, mut required): (&[u8], BTreeSet<String>),
 ) -> Result<(), &'static str> {
     let directory = suite_dir(id);
     let manifest = format!("{directory}/suite.json");
@@ -581,7 +580,7 @@ pub(crate) fn preflight(
     };
     let (resolved, required) = materialize(&inputs, id, &bytes, &h, &binding)?;
     if let Some(approval) = approval {
-        verify_approval(&inputs, id, &h, &approval, required, &bytes)?;
+        verify_approval(&inputs, id, &h, &approval, (&bytes, required))?;
     }
     Ok(resolved)
 }
