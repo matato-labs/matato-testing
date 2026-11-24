@@ -367,7 +367,7 @@ fn replay_http_manifest(pilot: &Pilot, address: SocketAddr) {
             .join(".matato-testing/suites/order-flow/plan.md"),
     )
     .unwrap();
-    let scenario = |id, path, status, text, stored, expected_id| {
+    let scenario = |id, path, (status, text), stored, expected_id| {
         serde_json::json!({
             "id": id,
             "steps": [
@@ -380,8 +380,8 @@ fn replay_http_manifest(pilot: &Pilot, address: SocketAddr) {
         })
     };
     let suite = serde_json::json!({"version":2,"id":"order-flow","scenarios":[
-        scenario("order.accepted", "/carts/{cart}/checkout/approve", 201, "order-accepted", "order-accepted", 999),
-        scenario("order.payment-declined", "/carts/{cart}/checkout/decline", 422, "payment-declined", "cart-open", 4)
+        scenario("order.accepted", "/carts/{cart}/checkout/approve", (201, "order-accepted"), "order-accepted", 999),
+        scenario("order.payment-declined", "/carts/{cart}/checkout/decline", (422, "payment-declined"), "cart-open", 4)
     ]});
     fs::write(
         pilot.root().join(SUITE),

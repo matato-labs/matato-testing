@@ -3,7 +3,10 @@ use super::{
     publish_directory, read_staged, recheck, stage_draft, write_new,
 };
 use crate::{
-    contract::{CoveredFile, git_root, nonce, suite_dir, verification_digest, verified_http},
+    contract::{
+        CoveredFile, Inputs, Resolved, git_root, nonce, suite_dir, verification_digest,
+        verified_candidate,
+    },
     evidence::Diagnostic,
     execution::{self, Output},
     runtime,
@@ -52,18 +55,27 @@ impl Candidate {
         &self.covered[&format!("{}/suite.json", suite_dir(&self.staged.id))].bytes
     }
 
-    fn prepare(
-        &self,
-        policy: &Policy,
-    ) -> Result<(crate::contract::http::HttpSuite, url::Url), Diagnostic> {
+    fn prepare(&self, root: &Path, policy: &Policy) -> Result<Resolved, Diagnostic> {
         if !cfg!(target_os = "linux") {
             return Err(Diagnostic::PlatformUnavailable);
         }
-        if self.covered.values().any(|file| file.executable) {
+        let destination = suite_dir(&self.staged.id);
+        let prefix = format!("{destination}/");
+        if self
+            .covered
+            .iter()
+            .any(|(name, file)| name.starts_with(&prefix) && file.executable)
+        {
             return Err(Diagnostic::UnsupportedCandidate);
         }
-        let suite = verified_http(self.manifest(), &self.staged.id)
-            .map_err(|_| Diagnostic::UnsupportedCandidate)?;
+        let inputs = Inputs::candidate(root, &destination, &self.tree);
+        let suite = verified_candidate(
+            &inputs,
+            self.manifest(),
+            &self.staged.id,
+            &self.staged.approval.binding,
+        )
+        .map_err(|_| Diagnostic::UnsupportedCandidate)?;
         if self
             .staged
             .retry
@@ -72,12 +84,12 @@ impl Candidate {
         {
             return Err(Diagnostic::FixturePolicy);
         }
-        let target = policy
-            .authorize(&self.staged.approval.binding, &suite)
+        policy
+            .authorize(&self.staged.approval.binding, &suite, &self.covered)
             .map_err(|_| Diagnostic::FixturePolicy)?;
         write_new(&self.directory().join("attempted"), b"", false)
             .map_err(|_| Diagnostic::CandidateAttempted)?;
-        Ok((suite, target))
+        Ok(suite)
     }
 }
 
@@ -107,7 +119,7 @@ pub fn verify(root: &Path, id: &str, policy: &Path) -> PlanResult<Output> {
         policy
             .as_ref()
             .map_err(|e| *e)
-            .and_then(|policy| candidate.prepare(policy)),
+            .and_then(|policy| candidate.prepare(&root, policy)),
         || candidate.current(&root) && policy.as_ref().is_ok_and(Policy::current),
     )?;
     if let Ok(policy) = policy {

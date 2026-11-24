@@ -1,4 +1,4 @@
-use super::{CANCELLED, CommandOutput, CommandSpec, MAX_STDOUT_BYTES, is_cancelled};
+use super::{CANCELLED, CommandOutput, CommandSpec, MAX_STDOUT_BYTES, ProcessPolicy, is_cancelled};
 use crate::contract::MAX_TIMEOUT_MS;
 use crate::evidence::{CommandEvidence, SafeValue, StdinMode};
 use std::{
@@ -39,7 +39,7 @@ pub(super) fn execute(
     spec: &CommandSpec,
     target: &str,
     run_id: &str,
-    cancellable: bool,
+    policy: ProcessPolicy,
     observation: Option<&mut Option<CommandEvidence>>,
 ) -> Result<CommandOutput, String> {
     if !spec.program.is_absolute() || !spec.cwd.is_absolute() {
@@ -48,12 +48,20 @@ pub(super) fn execute(
     if !(1..=MAX_TIMEOUT_MS).contains(&spec.timeout_ms) {
         return Err(format!("timeout_ms must be in 1..={MAX_TIMEOUT_MS}"));
     }
+    let ProcessPolicy {
+        cancellable,
+        clear_env,
+    } = policy;
     if cancellable && is_cancelled() {
         return Err("command cancelled".into());
     }
 
-    let deadline = Instant::now() + Duration::from_millis(spec.timeout_ms);
-    let mut child = Command::new(&spec.program)
+    let deadline = Deadline::new(spec.timeout_ms);
+    let mut command = Command::new(&spec.program);
+    if clear_env {
+        command.env_clear();
+    }
+    let mut child = command
         .args(&spec.args)
         .current_dir(&spec.cwd)
         .env("MATATO_TARGET", target)
@@ -81,7 +89,6 @@ pub(super) fn execute(
                 stderr.as_mut().map(|pipe| pipe as &mut dyn Read),
                 pid,
                 deadline,
-                spec.timeout_ms,
                 cancellable,
             )
         });
@@ -156,6 +163,27 @@ impl Stream {
     }
 }
 
+struct Deadline {
+    end: Instant,
+    timeout_ms: u64,
+}
+
+impl Deadline {
+    fn new(timeout_ms: u64) -> Self {
+        Self {
+            end: Instant::now() + Duration::from_millis(timeout_ms),
+            timeout_ms,
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if Instant::now() >= self.end {
+            return Err(format!("command timed out after {} ms", self.timeout_ms));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct Streams {
     stdout: Stream,
@@ -169,8 +197,7 @@ impl Streams {
         stdout: &mut impl Read,
         mut stderr: Option<&mut dyn Read>,
         pid: Pid,
-        deadline: Instant,
-        timeout_ms: u64,
+        deadline: Deadline,
         cancellable: bool,
     ) -> Result<(), String> {
         let mut chunk = [0; 8192];
@@ -179,9 +206,7 @@ impl Streams {
             if cancellable && is_cancelled() {
                 return Err("command cancelled".into());
             }
-            if Instant::now() >= deadline {
-                return Err(format!("command timed out after {timeout_ms} ms"));
-            }
+            deadline.check()?;
             if !exited {
                 exited = has_exited(pid).map_err(|e| format!("observe command exit: {e}"))?;
             }
@@ -203,7 +228,7 @@ impl Streams {
                 return Ok(());
             }
             if n == 0 && m == 0 {
-                pause_until(deadline);
+                pause_until(deadline.end);
             }
         }
     }

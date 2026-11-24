@@ -126,31 +126,34 @@ impl Execution {
             Ok(suite) => suite,
             Err(error) => return Ok(Disposition::Blocked(error)),
         };
-        if let Some(id) = &item.scenario {
-            let found = match &mut suite {
-                Resolved::Command(suite) => {
-                    suite.suite.scenarios.retain(|scenario| &scenario.id == id);
-                    !suite.suite.scenarios.is_empty()
-                }
-                Resolved::Http(suite, _) => {
-                    suite.scenarios.retain(|scenario| &scenario.id == id);
-                    !suite.scenarios.is_empty()
-                }
-                Resolved::Browser(suite, _) => {
-                    suite.scenarios.retain(|scenario| &scenario.id == id);
-                    !suite.scenarios.is_empty()
-                }
-            };
-            if !found {
-                return Ok(Disposition::Blocked(
-                    "selected scenario no longer in manifest",
-                ));
-            }
+        if let Some(id) = &item.scenario
+            && !retain_scenario(&mut suite, id)
+        {
+            return Ok(Disposition::Blocked(
+                "selected scenario no longer in manifest",
+            ));
         }
         if runtime::is_cancelled() {
             return Ok(Disposition::NotRun);
         }
         Ok(Disposition::Observed(dispatch(suite, &self.run_id)))
+    }
+}
+
+fn retain_scenario(suite: &mut Resolved, id: &str) -> bool {
+    match suite {
+        Resolved::Command(suite) => {
+            suite.suite.scenarios.retain(|scenario| scenario.id == id);
+            !suite.suite.scenarios.is_empty()
+        }
+        Resolved::Http(suite, _) => {
+            suite.scenarios.retain(|scenario| scenario.id == id);
+            !suite.scenarios.is_empty()
+        }
+        Resolved::Browser(suite, _) => {
+            suite.scenarios.retain(|scenario| scenario.id == id);
+            !suite.scenarios.is_empty()
+        }
     }
 }
 
@@ -207,7 +210,7 @@ pub(crate) fn run_candidate(
     root: &Path,
     run_id: &str,
     selector: &str,
-    suite: Result<(contract::http::HttpSuite, url::Url), Diagnostic>,
+    suite: Result<Resolved, Diagnostic>,
     still_current: impl Fn() -> bool,
 ) -> Result<Output, &'static str> {
     run_report(root, run_id, selector, |run, evidence| {
@@ -216,7 +219,7 @@ pub(crate) fn run_candidate(
             run.runner_error = Some(Diagnostic::SupervisionFailed);
             return;
         }
-        let (suite, target) = match suite {
+        let suite = match suite {
             Ok(pair) => pair,
             Err(error) => {
                 run.diagnostic = Some(error);
@@ -227,14 +230,13 @@ pub(crate) fn run_candidate(
             run.diagnostic = Some(Diagnostic::StaleCandidate);
             return;
         }
-        let required = suite.scenarios.iter().any(|s| s.cleanup.is_some());
-        let count = suite.scenarios.len();
+        let (id, count, required) = candidate_coverage(&suite);
         let selection = Selection {
-            suite: suite.id.clone(),
+            suite: id.into(),
             scenario: None,
         };
         let start = Instant::now();
-        let observed = dispatch(Resolved::Http(suite, target), run_id, evidence);
+        let observed = dispatch(suite, run_id, evidence);
         let mut row = suite_row(Row {
             selection: &selection,
             disposition: Disposition::Observed(observed),
@@ -249,6 +251,18 @@ pub(crate) fn run_candidate(
         }
         run.suites.push(row);
     })
+}
+
+fn candidate_coverage(suite: &Resolved) -> (&str, usize, bool) {
+    match suite {
+        Resolved::Http(suite, _) => (
+            &suite.id,
+            suite.scenarios.len(),
+            suite.scenarios.iter().any(|s| s.cleanup.is_some()),
+        ),
+        Resolved::Browser(suite, _) => (&suite.id, suite.scenarios.len(), true),
+        Resolved::Command(suite) => (&suite.suite.id, suite.suite.scenarios.len(), true),
+    }
 }
 
 fn candidate_diagnostic(
@@ -491,7 +505,7 @@ fn run_command(suite: &LoadedSuite, run_id: &str, evidence: &mut Evidence) -> Su
         RuntimeProfile::External { target, .. } | RuntimeProfile::Managed { target, .. } => target,
     };
     let id = &suite.suite.id;
-    let mut runtime = Runtime::new(&suite.profile, run_id);
+    let mut runtime = Runtime::new(&suite.profile, run_id).with_empty_environment(suite.verified);
     let preparation = runtime.prepare_with_evidence(id, evidence).err();
     let scenarios = suite
         .suite
@@ -505,7 +519,7 @@ fn run_command(suite: &LoadedSuite, run_id: &str, evidence: &mut Evidence) -> Su
                 ));
                 return not_run(&scenario.id);
             }
-            replay::run_with_evidence(id, scenario, target, run_id, evidence)
+            replay::observe(id, scenario, (target, run_id, suite.verified), evidence)
         })
         .collect();
     let required = runtime.cleanup_required();

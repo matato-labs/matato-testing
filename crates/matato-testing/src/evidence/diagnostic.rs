@@ -1,0 +1,86 @@
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Diagnostic {
+    InvalidManifest,
+    ApprovalRequired,
+    InvalidApproval,
+    VerificationRequired,
+    InvalidVerification,
+    UnsupportedCandidate,
+    StaleCandidate,
+    FixturePolicy,
+    CandidateAttempted,
+    MissingBinding,
+    BindingMismatch,
+    ExcludedNoBinding,
+    NoEligibleSuites,
+    UnknownSelector,
+    AmbiguousSelector,
+    FixtureUnavailable,
+    PlatformUnavailable,
+    PreconditionFailed,
+    SetupFailed,
+    TransportFailed,
+    SupervisionFailed,
+    InvalidRecipeResult,
+    AssertionMismatch,
+    CleanupFailed,
+    Cancelled,
+    ProvenanceUnavailable,
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            self.preflight_message()
+                .unwrap_or_else(|| self.replay_message()),
+        )
+    }
+}
+
+impl Diagnostic {
+    fn preflight_message(self) -> Option<&'static str> {
+        Some(match self {
+            Self::InvalidManifest => "invalid or unsupported suite manifest",
+            Self::ApprovalRequired => "suite approval required",
+            Self::InvalidApproval => "invalid or mismatched suite approval",
+            Self::VerificationRequired => "suite verification evidence required",
+            Self::InvalidVerification => "invalid or mismatched suite verification",
+            Self::UnsupportedCandidate => {
+                "staged verification requires a supported version-4 manifest and no candidate executables"
+            }
+            Self::StaleCandidate => {
+                "staged candidate or covered inputs are invalid or changed (including fixture policy)"
+            }
+            Self::FixturePolicy => {
+                "invalid operator fixture policy, binding, step scope, or required cleanup"
+            }
+            Self::CandidateAttempted => "candidate already attempted or could not be reserved",
+            Self::MissingBinding => "required binding missing",
+            Self::BindingMismatch => "binding is invalid or does not match",
+            Self::ExcludedNoBinding => "excluded: no binding for this format",
+            Self::NoEligibleSuites => "no eligible suites",
+            Self::UnknownSelector => "unknown suite or scenario ID",
+            Self::AmbiguousSelector => "ambiguous scenario ID",
+            _ => return None,
+        })
+    }
+
+    fn replay_message(self) -> &'static str {
+        match self {
+            Self::FixtureUnavailable => "fixture unavailable",
+            Self::PlatformUnavailable => "platform unavailable",
+            Self::PreconditionFailed => "precondition failed",
+            Self::SetupFailed => "setup failed",
+            Self::TransportFailed => "transport failed",
+            Self::SupervisionFailed => "process supervision failed",
+            Self::InvalidRecipeResult => "invalid recipe result",
+            Self::AssertionMismatch => "assertion mismatch",
+            Self::CleanupFailed => "cleanup failed",
+            Self::Cancelled => "run cancelled",
+            Self::ProvenanceUnavailable => "Git provenance unavailable",
+            _ => unreachable!("preflight diagnostics are rendered separately"),
+        }
+    }
+}

@@ -14,6 +14,12 @@ use std::{
 const SUITE: &str = ".matato-testing/suites/widget-check";
 const DRAFTS: &str = ".matato-testing/drafts";
 
+#[path = "verification/command.rs"]
+mod command;
+#[cfg(feature = "browser")]
+#[path = "verification/native_browser.rs"]
+mod native_browser;
+
 struct Project {
     dir: tempfile::TempDir,
     url: String,
@@ -57,6 +63,7 @@ impl Project {
         command
             .current_dir(self.dir.path())
             .args(args)
+            .env("MATATO_TEST_ONLY_MARKER", "synthetic-not-a-credential")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(input) = input {
@@ -291,11 +298,11 @@ fn blocks_out_of_scope_or_unowned_writes_before_any_fixture_io() {
     let mut v3 = draft.clone();
     change_manifest(&mut v3, |m| m["version"] = json!(3));
     let (_, report) = project.verify(&project.stage(&v3), 2);
-    assert!(report.contains("version-4 HTTP"));
+    assert!(report.contains("supported version-4 manifest"));
     let mut executable = draft;
     executable["files"]["not-run"] = json!({"content":"must not run", "executable":true});
     let (_, report) = project.verify(&project.stage(&executable), 2);
-    assert!(report.contains("non-executable version-4 HTTP"));
+    assert!(report.contains("no candidate executables"));
     unreachable_before_replay(listener);
     assert!(!project.path(SUITE).exists());
 }

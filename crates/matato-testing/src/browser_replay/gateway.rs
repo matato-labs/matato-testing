@@ -1,13 +1,18 @@
-use super::{PROOF_LIMIT, agent};
-use crate::runtime;
+use super::{IO_BOUND, PROOF_LIMIT};
+use crate::{
+    contract::browser::{BrowserBinding, BrowserSuite, relative_url},
+    runtime,
+};
 use playwright_rs::{protocol::FulfillOptions, server::channel_owner::ChannelOwner};
+use serde::Deserialize;
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
+use ureq::Agent;
 use ureq::http::Request;
 use url::Url;
 
@@ -17,6 +22,7 @@ const REQUEST_LIMIT: usize = 64;
 #[derive(Clone)]
 pub(super) struct Gateway {
     pub(super) origin: Url,
+    pub(super) get_only: Option<Arc<BTreeSet<String>>>,
     pub(super) frame: String,
     pub(super) violated: Arc<AtomicBool>,
     pub(super) requests: Arc<AtomicUsize>,
@@ -53,6 +59,14 @@ impl Gateway {
             || request.frame()?.guid() != self.frame
             || !matches!(method.as_str(), "GET" | "POST")
             || body.len() > PROOF_LIMIT as usize
+        {
+            return None;
+        }
+        if let Some(paths) = &self.get_only
+            && (method != "GET"
+                || !body.is_empty()
+                || url.query().is_some()
+                || !paths.contains(url.path()))
         {
             return None;
         }
@@ -99,6 +113,47 @@ fn recorded_response(mut response: ureq::http::Response<ureq::Body>) -> Option<F
             .body(body)
             .build(),
     )
+}
+
+fn agent() -> Agent {
+    Agent::config_builder()
+        .timeout_global(Some(IO_BOUND))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .proxy(None)
+        .build()
+        .into()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FixtureProof {
+    fixture: String,
+    state: String,
+    synthetic: bool,
+}
+
+pub(super) fn prove(suite: &BrowserSuite, binding: &BrowserBinding) -> bool {
+    let Some(target) = relative_url(binding.origin(), &suite.fixture_check_path) else {
+        return false;
+    };
+    let Ok(mut response) = agent().get(target.as_str()).call() else {
+        return false;
+    };
+    if response.status() != 200 {
+        return false;
+    }
+    let Ok(body) = response
+        .body_mut()
+        .with_config()
+        .limit(PROOF_LIMIT)
+        .read_to_vec()
+    else {
+        return false;
+    };
+    serde_json::from_slice::<FixtureProof>(&body).is_ok_and(|proof| {
+        proof.fixture == binding.fixture() && proof.state == "empty" && proof.synthetic
+    })
 }
 
 pub(super) fn safe_page_url(origin: &Url, candidate: &str) -> Option<Url> {

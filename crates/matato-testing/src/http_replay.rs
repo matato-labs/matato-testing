@@ -284,7 +284,7 @@ fn run_scenario<'a>(
         let status = classify(step, &result);
         record(
             &mut evidence,
-            step_evidence(key, phase, started, status, &result, observation),
+            step_evidence(key, phase, started, status, (&result, observation)),
         );
         if let Err(issue) = result {
             outcome.replay = Some((&step.id, issue, status));
@@ -294,16 +294,20 @@ fn run_scenario<'a>(
         }
     }
     outcome.cleanup = cleanup(suite_id, scenario, target, &mut captured, &mut evidence);
-    if evidence.is_some()
-        && let Some(step) = lost_id
-    {
+    if evidence.is_some() {
+        note_lost_capture(&mut outcome, lost_id);
+    }
+    outcome
+}
+
+fn note_lost_capture<'a>(outcome: &mut Outcome<'a>, lost_id: Option<&'a str>) {
+    if let Some(step) = lost_id {
         let issue = Issue::blocked(Diagnostic::CleanupFailed, "created resource ID unavailable");
         // A different known resource may have been deleted, but this one cannot be addressed.
         if !outcome.cleanup.as_ref().is_some_and(Result::is_err) {
             outcome.cleanup = Some(Err((step, issue)));
         }
     }
-    outcome
 }
 
 fn classify(step: &Step, result: &Result<(), Issue>) -> StepStatus {
@@ -340,7 +344,7 @@ fn cleanup<'a>(
     };
     record(
         evidence,
-        step_evidence(key, Phase::Cleanup, started, status, &result, observation),
+        step_evidence(key, Phase::Cleanup, started, status, (&result, observation)),
     );
     Some(result.map_err(|issue| (step.id.as_str(), issue)))
 }
@@ -356,8 +360,7 @@ fn step_evidence(
     phase: Phase,
     started: Instant,
     status: StepStatus,
-    result: &Result<(), Issue>,
-    observation: Observation,
+    (result, observation): (&Result<(), Issue>, Observation),
 ) -> StepEvidence {
     let (expected, actual) = result
         .as_ref()

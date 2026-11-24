@@ -326,8 +326,8 @@ impl std::fmt::Display for ReportError {
 
 impl std::error::Error for ReportError {}
 use crate::evidence::{
-    Artifact, Diagnostic, Evidence, MissingReason, Phase, SafeLabel, SafeRevision,
-    SafeScenarioResult, SafeValue, StepEvidence, StepPayload, StepStatus, TEXT_LIMIT,
+    Diagnostic, Evidence, SafeLabel, SafeRevision, SafeScenarioResult, SafeValue, StepStatus,
+    TEXT_LIMIT,
 };
 use std::{fmt::Write as _, io::Read as _, time::Duration};
 
@@ -441,97 +441,8 @@ fn assertion(
     }
 }
 
-fn step_line(step: &StepEvidence, evidence: &Evidence, markdown: bool, links: bool) -> String {
-    let label = |value| display_label(value, markdown);
-    let key = &step.key;
-    let phase = match step.phase {
-        Phase::Setup => "setup",
-        Phase::Replay => "replay",
-        Phase::Cleanup => "cleanup",
-    };
-    let mut line = format!(
-        "Step {}/{}/{} ({phase}): {}",
-        label(&key.suite_id),
-        label(&key.scenario_id),
-        label(&key.step_id),
-        status(step.status)
-    );
-    if let Some(time) = step.elapsed {
-        let _ = write!(line, "; {}", elapsed(Some(time)));
-    }
-    assertion(&mut line, step.detail, step.expected, step.actual);
-    match &step.payload {
-        StepPayload::None(reason) => {
-            let _ = write!(line, "; evidence missing: {reason}");
-        }
-        StepPayload::RecipeReported => line.push_str("; recipe-reported (not observed directly)"),
-        StepPayload::Command(cmd) => {
-            let stdin = match cmd.stdin {
-                crate::evidence::StdinMode::Closed => "closed",
-            };
-            let _ = write!(
-                line,
-                "; command spawned; args: {} (values redacted); stdin: {stdin}; stdout: {}; stderr: {}",
-                cmd.argument_count, cmd.stdout, cmd.stderr
-            );
-            for (label, value) in [("exit code", cmd.exit_code), ("signal", cmd.signal)] {
-                if let Some(value) = value {
-                    let _ = write!(line, "; {label}: {value}");
-                }
-            }
-            if cmd.recipe_assertions_verified {
-                line.push_str("; recipe result envelope and exit agreement verified");
-            }
-        }
-        StepPayload::Http { request, response } => {
-            if let Some(req) = request {
-                let _ = write!(
-                    line,
-                    "; request: {} (path masked, {} segments); body: {}",
-                    req.method(),
-                    req.masked_segments(),
-                    req.body
-                );
-                headers(&mut line, req.headers);
-            } else {
-                line.push_str("; request unavailable");
-            }
-            if let Some(res) = response {
-                let _ = write!(line, "; response: {}; body: {}", res.status, res.body);
-                headers(&mut line, res.headers);
-            } else {
-                line.push_str("; response unavailable");
-            }
-        }
-        StepPayload::Browser { action, screenshot } => {
-            let _ = write!(line, "; browser: {action:?}; screenshot: ");
-            match screenshot {
-                Artifact::Missing(reason) => {
-                    let _ = write!(line, "missing ({reason})");
-                }
-                Artifact::Link(link) => match evidence.link(key, link) {
-                    Some(name) if markdown && links => {
-                        let _ = write!(line, "[{name}]({name})");
-                    }
-                    Some(_) => line.push_str("captured locally"),
-                    None => {
-                        let _ = write!(line, "missing ({})", MissingReason::StorageUnavailable);
-                    }
-                },
-            }
-        }
-    }
-    line
-}
-
-fn headers(line: &mut String, headers: crate::evidence::SafeHeaders) {
-    if headers.content_type_present {
-        line.push_str("; Content-Type present");
-    }
-    if headers.content_length_present {
-        line.push_str("; Content-Length present");
-    }
-}
+mod step;
+use step::step_line;
 
 fn display_label(label: &SafeLabel, markdown: bool) -> String {
     // SafeLabel allows only ASCII ID characters or the wildcard selector.
