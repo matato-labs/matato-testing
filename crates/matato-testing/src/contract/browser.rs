@@ -164,10 +164,39 @@ impl BrowserSuite {
         Ok(suite)
     }
 
+    pub(crate) fn verified(&self) -> bool {
+        self.version == 4
+    }
+
+    pub(crate) fn navigation_paths(&self) -> impl Iterator<Item = &str> {
+        self.scenarios
+            .iter()
+            .flat_map(BrowserScenario::navigation_paths)
+    }
+
+    fn verified_scope(&self) -> bool {
+        super::http::literal_path(&self.fixture_check_path)
+            && self
+                .scenarios
+                .iter()
+                .flat_map(|s| &s.steps)
+                .all(|step| match &step.action {
+                    Action::Navigate { path } | Action::AssertUrl { path } => {
+                        super::http::literal_path(path)
+                    }
+                    Action::AssertVisible { .. } | Action::AssertText { .. } => true,
+                    _ => false,
+                })
+    }
+
     pub fn validate(&self, expected_id: &str) -> Result<(), Diagnostic> {
         let invalid = Diagnostic::InvalidManifest;
         let _ = self.kind;
-        if self.version != 3 || self.id != expected_id || self.scenarios.is_empty() {
+        if !matches!(self.version, 3 | 4)
+            || self.id != expected_id
+            || self.scenarios.is_empty()
+            || self.verified() && !self.verified_scope()
+        {
             return Err(invalid);
         }
         let mut ids = BTreeSet::new();
@@ -216,6 +245,13 @@ impl BrowserBinding {
 }
 
 impl BrowserScenario {
+    pub(crate) fn navigation_paths(&self) -> impl Iterator<Item = &str> {
+        self.steps.iter().filter_map(|step| match &step.action {
+            Action::Navigate { path } => Some(path.as_str()),
+            _ => None,
+        })
+    }
+
     fn validate(&self, origin: &Url) -> Result<(), Diagnostic> {
         let mut ids = BTreeSet::new();
         if self.steps.is_empty() {

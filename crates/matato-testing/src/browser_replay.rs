@@ -40,7 +40,6 @@ use tokio::{
     process::Command,
     time::{sleep, timeout},
 };
-use ureq::Agent;
 use url::Url;
 
 const IO_BOUND: Duration = Duration::from_secs(5);
@@ -178,47 +177,6 @@ fn loopback(url: &Url) -> bool {
     }
 }
 
-fn agent() -> Agent {
-    Agent::config_builder()
-        .timeout_global(Some(IO_BOUND))
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .proxy(None)
-        .build()
-        .into()
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FixtureProof {
-    fixture: String,
-    state: String,
-    synthetic: bool,
-}
-
-fn prove(suite: &BrowserSuite, binding: &BrowserBinding) -> bool {
-    let Some(target) = relative_url(binding.origin(), &suite.fixture_check_path) else {
-        return false;
-    };
-    let Ok(mut response) = agent().get(target.as_str()).call() else {
-        return false;
-    };
-    if response.status() != 200 {
-        return false;
-    }
-    let Ok(body) = response
-        .body_mut()
-        .with_config()
-        .limit(PROOF_LIMIT)
-        .read_to_vec()
-    else {
-        return false;
-    };
-    serde_json::from_slice::<FixtureProof>(&body).is_ok_and(|proof| {
-        proof.fixture == binding.fixture() && proof.state == "empty" && proof.synthetic
-    })
-}
-
 struct Replay<'a> {
     suite: &'a BrowserSuite,
     binding: &'a BrowserBinding,
@@ -266,18 +224,39 @@ impl Replay<'_> {
         let clean = private.close().is_ok() && context_ok && browser_ok && driver_ok;
         let issue = (!clean).then_some(Diagnostic::CleanupFailed);
         self.record(evidence, "browser-cleanup", Phase::Cleanup, start, issue);
-        if let Some(issue) = issue {
+        let fixture_ok = self.fixture_unchanged(evidence);
+        if !fixture_ok || !clean {
             result.status = StepStatus::Blocked;
-            result.detail = result.detail.or(Some(SafeValue::Diagnostic(issue)));
+            result.detail = result
+                .detail
+                .or(Some(SafeValue::Diagnostic(Diagnostic::CleanupFailed)));
         }
         (
             result,
-            if clean {
+            if clean && fixture_ok {
                 Cleanup::Passed
             } else {
                 Cleanup::Failed
             },
         )
+    }
+}
+
+impl Replay<'_> {
+    fn fixture_unchanged(&self, evidence: &mut Evidence) -> bool {
+        if !self.suite.verified() {
+            return true;
+        }
+        let start = Instant::now();
+        let clean = prove(self.suite, self.binding);
+        self.record(
+            evidence,
+            "fixture-cleanup",
+            Phase::Cleanup,
+            start,
+            (!clean).then_some(Diagnostic::CleanupFailed),
+        );
+        clean
     }
 }
 
@@ -411,6 +390,14 @@ impl Replay<'_> {
                 .await?;
             let gateway = Gateway {
                 origin: self.binding.origin().clone(),
+                get_only: self.suite.verified().then(|| {
+                    Arc::new(
+                        self.scenario
+                            .navigation_paths()
+                            .map(str::to_owned)
+                            .collect(),
+                    )
+                }),
                 frame: page.main_frame().await?.guid().into(),
                 violated: violated.clone(),
                 requests: Arc::default(),
@@ -440,7 +427,7 @@ impl Replay<'_> {
 }
 
 mod gateway;
-use gateway::{Gateway, safe_page_url};
+use gateway::{Gateway, prove, safe_page_url};
 
 type Issue = (StepStatus, Diagnostic);
 const MISMATCH: Issue = (StepStatus::Fail, Diagnostic::AssertionMismatch);

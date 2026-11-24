@@ -2,8 +2,8 @@
 
 use super::{PlanResult, read_bounded};
 use crate::contract::{
-    Binding,
-    http::{HttpScenario, HttpSuite, Step, path_segment},
+    Binding, CoveredFile, Resolved,
+    http::{HttpScenario, Step, literal_path},
 };
 use serde::Deserialize;
 use std::{
@@ -14,14 +14,39 @@ use std::{
 use ureq::http::Method;
 use url::{Host, Url};
 
+mod command;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Fixture {
+struct HttpPolicy {
     url: String,
     #[serde(default)]
     get: BTreeSet<String>,
     #[serde(default)]
     resources: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserPolicy {
+    fixture: String,
+    fixture_check_path: String,
+    get: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserFixture {
+    url: String,
+    browser: BrowserPolicy,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Fixture {
+    Http(HttpPolicy),
+    Browser(BrowserFixture),
+    Command(command::CommandPolicy),
 }
 
 pub(super) struct Policy {
@@ -36,19 +61,7 @@ impl Policy {
         let (bytes, stamp) = snapshot(path)?;
         let fixture: Fixture =
             serde_json::from_slice(&bytes).map_err(|_| "invalid fixture policy")?;
-        if !fixture
-            .get
-            .iter()
-            .chain(fixture.resources.keys())
-            .all(|path| literal_path(path))
-        {
-            return Err("fixture policy paths must be literal HTTP paths");
-        }
-        let digest = ring::digest::digest(&ring::digest::SHA256, &bytes)
-            .as_ref()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let digest = sha256(&bytes);
         Ok(Self {
             path: path.to_owned(),
             fixture,
@@ -66,9 +79,66 @@ impl Policy {
             .is_ok_and(|current| current.stamp == self.stamp && current.digest == self.digest)
     }
 
-    pub(super) fn authorize(&self, binding: &Binding, suite: &HttpSuite) -> PlanResult<Url> {
-        self.fixture.authorize(binding, suite)
+    pub(super) fn authorize(
+        &self,
+        binding: &Binding,
+        suite: &Resolved,
+        covered: &BTreeMap<String, CoveredFile>,
+    ) -> PlanResult<()> {
+        if !matches!(suite, Resolved::Command(_)) && covered.values().any(|file| file.executable) {
+            return Err("only pinned command entrypoints may be executable");
+        }
+        match (&self.fixture, suite) {
+            (Fixture::Http(policy), Resolved::Http(suite, target)) => {
+                let mut selected = Binding::Http {
+                    url: policy.url.clone(),
+                };
+                selected.normalize()?;
+                check_origin(target.as_str())?;
+                if binding != &selected
+                    || !policy
+                        .get
+                        .iter()
+                        .chain(policy.resources.keys())
+                        .all(|path| literal_path(path))
+                {
+                    return Err("candidate binding or HTTP policy paths are invalid");
+                }
+                for scenario in &suite.scenarios {
+                    policy.check_scenario(scenario)?;
+                }
+                Ok(())
+            }
+            (Fixture::Browser(BrowserFixture { url, browser }), Resolved::Browser(suite, _)) => {
+                let selected = Binding::Browser {
+                    url: check_origin(url)?.into(),
+                    fixture: browser.fixture.clone(),
+                };
+                if binding != &selected
+                    || suite.fixture_check_path != browser.fixture_check_path
+                    || !browser.get.iter().all(|path| literal_path(path))
+                    || !suite
+                        .navigation_paths()
+                        .all(|path| browser.get.contains(path))
+                {
+                    return Err("browser fixture, proof path or navigation is out of scope");
+                }
+                Ok(())
+            }
+            (Fixture::Command(policy), Resolved::Command(suite)) => {
+                policy.authorize(binding, suite, covered)
+            }
+            _ => Err("operator policy does not authorize this adapter"),
+        }
     }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn snapshot(path: &Path) -> PlanResult<(Vec<u8>, String)> {
@@ -113,36 +183,23 @@ fn stamp(meta: &Metadata) -> PlanResult<String> {
     Err("fixture policy requires Unix metadata")
 }
 
-impl Fixture {
-    fn authorize(&self, binding: &Binding, suite: &HttpSuite) -> PlanResult<Url> {
-        let mut selected = Binding::Http {
-            url: self.url.clone(),
-        };
-        selected.normalize()?;
-        let Binding::Http { url } = &selected else {
-            unreachable!()
-        };
-        let target = Url::parse(url).map_err(|_| "invalid fixture URL")?;
-        let loopback = match target.host() {
-            Some(Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(Host::Ipv6(ip)) => ip.is_loopback(),
-            _ => false,
-        };
-        if target.scheme() != "http" || !loopback || target.path() != "/" || target.port().is_none()
-        {
-            return Err(
-                "fixture policy requires a numeric HTTP loopback origin with a nondefault port",
-            );
-        }
-        if binding != &selected {
-            return Err("candidate binding does not match operator fixture");
-        }
-        for scenario in &suite.scenarios {
-            self.check_scenario(scenario)?;
-        }
-        Ok(target)
+fn check_origin(url: &str) -> PlanResult<Url> {
+    use crate::contract::browser::parse_origin;
+    let target = parse_origin(url).ok_or("invalid fixture origin")?;
+    let loopback = match target.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    };
+    if target.scheme() != "http" || !loopback || target.port().is_none() {
+        return Err(
+            "fixture policy requires a numeric HTTP loopback origin with a nondefault port",
+        );
     }
+    Ok(target)
+}
 
+impl HttpPolicy {
     fn check_scenario(&self, scenario: &HttpScenario) -> PlanResult<()> {
         let mut post = None;
         for step in &scenario.steps {
@@ -171,11 +228,4 @@ impl Fixture {
             && cleanup.status == 204
             && cleanup.body.is_none()
     }
-}
-
-fn literal_path(path: &str) -> bool {
-    path == "/"
-        || path
-            .strip_prefix('/')
-            .is_some_and(|rest| rest.split('/').all(path_segment))
 }

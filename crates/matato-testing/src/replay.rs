@@ -31,8 +31,18 @@ pub fn run_with_evidence(
     run_id: &str,
     evidence: &mut Evidence,
 ) -> SafeScenarioResult {
+    observe(suite_id, scenario, (target, run_id, false), evidence)
+}
+
+pub(crate) fn observe(
+    suite_id: &str,
+    scenario: &Scenario,
+    (target, run_id, clear_env): (&str, &str, bool),
+    evidence: &mut Evidence,
+) -> SafeScenarioResult {
     let started = Instant::now();
-    let (output, mut observation) = runtime::execute_observed(&scenario.replay, target, run_id);
+    let (output, mut observation) =
+        runtime::execute_observed(&scenario.replay, target, run_id, clear_env);
     let result = match output {
         Ok(output) if output.exit_code.is_some() => {
             read_result(scenario, output).map_err(|_| Diagnostic::InvalidRecipeResult)

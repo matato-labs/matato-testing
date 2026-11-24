@@ -77,7 +77,7 @@ impl fmt::Display for Diagnostic {
             Self::VerificationRequired => "suite verification evidence required",
             Self::InvalidVerification => "invalid or mismatched suite verification",
             Self::UnsupportedCandidate => {
-                "staged verification supports non-executable version-4 HTTP candidates only"
+                "staged verification requires a supported version-4 manifest and no candidate executables"
             }
             Self::StaleCandidate => "staged candidate or covered inputs are invalid or changed (including fixture policy)",
             Self::FixturePolicy => {

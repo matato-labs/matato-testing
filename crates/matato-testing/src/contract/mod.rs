@@ -15,7 +15,8 @@ use std::{
 };
 
 pub(crate) use load::{
-    Binding, Inputs, Kind, normalized, preflight, saved_identity, validate_candidate, verified_http,
+    Binding, Inputs, Kind, normalized, preflight, saved_identity, validate_candidate,
+    verified_candidate,
 };
 pub use load::{Bindings, Resolved, load};
 pub use result::{Cleanup, Revision, RunReport, ScenarioResult, Status};
@@ -83,6 +84,7 @@ pub struct LoadedSuite {
     pub profile_id: String,
     pub profile: RuntimeProfile,
     pub suite: Suite,
+    pub(crate) verified: bool,
 }
 
 const SUITES: &str = ".matato-testing/suites";
@@ -160,10 +162,8 @@ pub(crate) fn identity(bytes: &[u8], id: &str) -> Result<Identity, &'static str>
     let (kind, scenarios) = match (h.version, h.kind, h.recipe, h.scenarios) {
         (1, None, None, Some(s)) => (Kind::Command, s),
         (2, None, None, Some(s)) => (Kind::Http, s),
-        (3, Some(Kind::Browser), None, Some(s)) => (Kind::Browser, s),
-        (3 | 4, Some(kind @ (Kind::Command | Kind::Http)), Some(r), None)
-            if h.version == 3 || kind == Kind::Http =>
-        {
+        (3 | 4, Some(Kind::Browser), None, Some(s)) => (Kind::Browser, s),
+        (3 | 4, Some(kind @ (Kind::Command | Kind::Http)), Some(r), None) => {
             if r.id != id || r.version != if kind == Kind::Command { 1 } else { 2 } {
                 return Err("unsupported suite recipe");
             }

@@ -102,6 +102,7 @@ fn validate_command(
             profile_id: profile_id.into(),
             profile,
             suite,
+            verified: false,
         },
         covered,
     ))
@@ -384,8 +385,12 @@ fn materialize(
             if !project.profiles.iter().any(|p| &p.id == profile) {
                 return Err("unknown profile");
             }
-            let (suite, required) = validate_command(inputs, id, profile, suite, project)
+            let (mut suite, required) = validate_command(inputs, id, profile, suite, project)
                 .map_err(|_| "invalid command suite, plan, profile, or executable input")?;
+            if h.verified && !matches!(suite.profile, super::RuntimeProfile::Managed { .. }) {
+                return Err("verified command requires a managed profile with cleanup");
+            }
+            suite.verified = h.verified;
             Ok((Resolved::Command(suite), required))
         }
         Binding::Http { url } => {
@@ -395,8 +400,13 @@ fn materialize(
             Ok((Resolved::Http(suite, url), BTreeSet::new()))
         }
         Binding::Browser { url, fixture } => {
-            let suite = super::browser::BrowserSuite::parse(bytes, id)
-                .map_err(|_| "invalid browser manifest")?;
+            let suite = super::browser::BrowserSuite::parse(bytes, id).map_err(|_| {
+                if h.verified {
+                    "invalid V4 browser manifest; use literal paths and read-only actions"
+                } else {
+                    "invalid browser manifest"
+                }
+            })?;
             let binding = suite
                 .resolve_binding(Some(url), Some(fixture))
                 .map_err(|_| "browser binding does not match fixture manifest")?;
@@ -423,16 +433,17 @@ pub(crate) fn validate_candidate(
     Ok(required)
 }
 
-pub(crate) fn verified_http(
+pub(crate) fn verified_candidate(
+    inputs: &Inputs<'_>,
     bytes: &[u8],
     id: &str,
-) -> Result<super::http::HttpSuite, &'static str> {
+    binding: &Binding,
+) -> Result<Resolved, &'static str> {
     let h = identity(bytes, id)?;
     if !h.verified {
-        return Err("staged verification supports version-4 HTTP only");
+        return Err("staged verification requires version 4");
     }
-    super::http::validate_suite(recipe(bytes, &h, id)?, id)
-        .map_err(|_| "invalid HTTP scenario or step")
+    materialize(inputs, id, bytes, &h, binding).map(|(resolved, _)| resolved)
 }
 
 fn sidecar(h: &Identity) -> &'static str {

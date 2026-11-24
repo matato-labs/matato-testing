@@ -1,6 +1,6 @@
 ---
 name: matato-testing
-description: Draft and verify MatatoTesting HTTP suites on authorized disposable fixtures, or execute saved suites without an agent.
+description: Draft and verify MatatoTesting suites on authorized disposable fixtures, or execute saved suites without an agent.
 disable-model-invocation: true
 ---
 
@@ -18,7 +18,7 @@ Use this skill only when the user invokes it. The MatatoTesting Pi package regis
 
 ## Plan, stage, and verify
 
-Read relevant app code, existing business coverage, and fixture declarations. New verification supports only typed version-4 HTTP on disposable numeric loopback fixtures. If the requested interface is not supported, report the blocker. Do not replace a browser or command requirement with HTTP to get a pass. Do not start, probe, or mutate a target during drafting. Use stable IDs and independent scenarios. State the fixture, initial state, inputs, steps, assertions, side effects, cleanup, and exclusions.
+Read relevant app code, existing business coverage, and fixture declarations. Use only the authorized V4 subset: typed HTTP on disposable loopback; read-only browser pages with a trusted application-state check; or exact pre-existing command entrypoints in a pinned managed profile. For command suites do not author executable code, change the harness or profile, or infer arguments or permissions. For browser suites do not fill forms, click, or rely on browser shutdown as application cleanup. If the requested interface or operation is not supported, report the blocker. Do not change the requested interface to get a pass. Do not start, probe, or mutate a target during drafting. Use stable IDs and independent scenarios. State the fixture, initial state, inputs, steps, assertions, side effects, cleanup, and exclusions.
 
 Submit only the candidate JSON bundle on stdin:
 

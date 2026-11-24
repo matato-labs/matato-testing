@@ -198,6 +198,13 @@ pub fn variable(segment: &str) -> Option<&str> {
     segment.strip_prefix('{')?.strip_suffix('}')
 }
 
+pub(crate) fn literal_path(path: &str) -> bool {
+    path == "/"
+        || path
+            .strip_prefix('/')
+            .is_some_and(|rest| rest.split('/').all(path_segment))
+}
+
 pub fn path_segment(segment: &str) -> bool {
     !matches!(segment, "" | "." | "..")
         && segment
