@@ -11,6 +11,20 @@ pub(super) fn step_line(
     markdown: bool,
     links: bool,
 ) -> String {
+    render(step, evidence, markdown, links, false)
+}
+
+pub(super) fn scenario_step_line(step: &StepEvidence, evidence: &Evidence) -> String {
+    render(step, evidence, true, true, true)
+}
+
+fn render(
+    step: &StepEvidence,
+    evidence: &Evidence,
+    markdown: bool,
+    links: bool,
+    step_id_only: bool,
+) -> String {
     let label = |value| display_label(value, markdown);
     let key = &step.key;
     let phase = match step.phase {
@@ -18,13 +32,17 @@ pub(super) fn step_line(
         Phase::Replay => "replay",
         Phase::Cleanup => "cleanup",
     };
-    let mut line = format!(
-        "Step {}/{}/{} ({phase}): {}",
-        label(&key.suite_id),
-        label(&key.scenario_id),
-        label(&key.step_id),
-        status(step.status)
-    );
+    let step_id = label(&key.step_id);
+    let name = if step_id_only {
+        step_id
+    } else {
+        format!(
+            "{}/{}/{step_id}",
+            label(&key.suite_id),
+            label(&key.scenario_id)
+        )
+    };
+    let mut line = format!("Step {name} ({phase}): {}", status(step.status));
     if let Some(time) = step.elapsed {
         let _ = write!(line, "; {}", elapsed(Some(time)));
     }

@@ -379,8 +379,7 @@ pub fn safe_revision(root: &Path) -> Result<SafeRevision, Diagnostic> {
         .map_err(|_| Diagnostic::ProvenanceUnavailable)
 }
 
-/// Render before calling `finish`, so even a commit failure keeps the observed verdict and steps.
-/// Pass `None` when evidence could not be opened.
+/// Render the verbose trace before `finish`, so a commit failure does not hide observed steps.
 pub fn terminal_run(run: &RunSummary, evidence: Option<&Evidence>) -> String {
     render(run, evidence, false)
 }
@@ -441,7 +440,10 @@ fn assertion(
     }
 }
 
+mod details;
+mod overview;
 mod step;
+pub use overview::terminal_overview;
 use step::step_line;
 
 fn display_label(label: &SafeLabel, markdown: bool) -> String {
@@ -533,7 +535,14 @@ struct Output {
 
 impl Output {
     fn row(&mut self, line: &str) {
-        let prefix = if self.markdown { "- " } else { "" };
+        self.append(if self.markdown { "- " } else { "" }, line);
+    }
+
+    fn raw(&mut self, line: &str) {
+        self.append("", line);
+    }
+
+    fn append(&mut self, prefix: &str, line: &str) {
         if self.omitted > 0 || self.text.len() + prefix.len() + line.len() + 1 > TEXT_LIMIT - 256 {
             self.omitted = self.omitted.saturating_add(1);
             return;
@@ -570,6 +579,10 @@ fn render(run: &RunSummary, evidence: Option<&Evidence>, markdown: bool) -> Stri
     if let Some(diagnostic) = run.diagnostic {
         out.row(&format!("Run diagnostic: {diagnostic}"));
     }
+    if markdown {
+        overview::markdown(&mut out, run);
+        out.raw("\n## Git provenance\n");
+    }
     for (when, rev) in [("Start", &run.start_revision), ("End", &run.end_revision)] {
         out.row(&match rev {
             Some(rev) => format!(
@@ -581,16 +594,10 @@ fn render(run: &RunSummary, evidence: Option<&Evidence>, markdown: bool) -> Stri
             None => format!("{when} Git: unavailable"),
         });
     }
-    for suite in &run.suites {
-        out.row(&suite_line(suite, markdown));
-        for scenario in &suite.scenarios {
-            out.row(&scenario_line(scenario, markdown));
-        }
-    }
-    if let Some(evidence) = evidence {
-        for step in &evidence.steps {
-            out.row(&step_line(step, evidence, markdown, true));
-        }
+    if markdown {
+        details::markdown(&mut out, run, evidence);
+    } else {
+        trace(&mut out, run, evidence);
     }
     let steps = evidence.map_or(0, |e| e.omitted);
     if steps > 0 || out.omitted > 0 {
@@ -601,4 +608,18 @@ fn render(run: &RunSummary, evidence: Option<&Evidence>, markdown: bool) -> Stri
         );
     }
     out.text
+}
+
+fn trace(out: &mut Output, run: &RunSummary, evidence: Option<&Evidence>) {
+    for suite in &run.suites {
+        out.row(&suite_line(suite, false));
+        for scenario in &suite.scenarios {
+            out.row(&scenario_line(scenario, false));
+        }
+    }
+    if let Some(evidence) = evidence {
+        for step in &evidence.steps {
+            out.row(&step_line(step, evidence, false, true));
+        }
+    }
 }

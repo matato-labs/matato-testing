@@ -378,7 +378,7 @@ fn an_unmet_poll_fails_at_the_deadline_without_running_later_steps() {
     );
     let (_, report) = read_report(project.cli(&["execute", "widget-check"], None), 1);
     assert!(report.contains("Scenario work: fail"));
-    assert!(report.contains("widget-check/work/next (replay): not_run"));
+    assert!(report.contains("Step next (replay): not_run"));
     server.join().unwrap();
     unreachable_before_replay(listener);
 }

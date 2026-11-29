@@ -190,11 +190,16 @@ pub struct Output {
 }
 
 pub fn run(request: ExecuteRequest) -> Result<Output, &'static str> {
+    run_with_terminal(request, false)
+}
+
+pub fn run_with_terminal(request: ExecuteRequest, verbose: bool) -> Result<Output, &'static str> {
     let execution = Execution::open(request)?;
     run_report(
         &execution.root,
         &execution.run_id,
         execution.selector.label(),
+        verbose,
         |run, evidence| match execution.execute(|suite, run_id| dispatch(suite, run_id, evidence)) {
             Ok(schedule) => {
                 run.verdict = schedule.verdict;
@@ -213,7 +218,7 @@ pub(crate) fn run_candidate(
     suite: Result<Resolved, Diagnostic>,
     still_current: impl Fn() -> bool,
 ) -> Result<Output, &'static str> {
-    run_report(root, run_id, selector, |run, evidence| {
+    run_report(root, run_id, selector, false, |run, evidence| {
         #[cfg(target_os = "linux")]
         if runtime::install_ctrl_c_handler().is_err() {
             run.runner_error = Some(Diagnostic::SupervisionFailed);
@@ -291,6 +296,7 @@ fn run_report(
     root: &Path,
     run_id: &str,
     selector: &str,
+    verbose: bool,
     perform: impl FnOnce(&mut RunSummary, &mut Evidence),
 ) -> Result<Output, &'static str> {
     let started = Instant::now();
@@ -316,7 +322,11 @@ fn run_report(
         }
     }
     run.elapsed = started.elapsed();
-    let summary = report::terminal_run(&run, Some(&evidence));
+    let summary = if verbose {
+        report::terminal_run(&run, Some(&evidence))
+    } else {
+        report::terminal_overview(&run, Some(&evidence))
+    };
     let saved = report::finish(evidence, &run);
     let code = if saved.is_err() || run.runner_error.is_some() {
         3

@@ -5,7 +5,7 @@ pub const USAGE: &str = "Usage:
   matato-testing plan [--root <git-root>] --draft-stdin
   matato-testing plan [--root <git-root>] --verify <draft-id> --fixture-policy <file>
   matato-testing plan [--root <git-root>] --revise <draft-id>
-  matato-testing execute <id|'*'> [--root <git-root>] [--profile <id>] [--url <base-url>] [--fixture <id>]";
+  matato-testing execute <id|'*'> [--root <git-root>] [--profile <id>] [--url <base-url>] [--fixture <id>] [--verbose]";
 
 pub enum Command<'a> {
     Help,
@@ -26,6 +26,7 @@ pub struct ExecuteArgs<'a> {
     pub profile: Option<&'a str>,
     pub url: Option<&'a str>,
     pub fixture: Option<&'a str>,
+    pub verbose: bool,
 }
 
 pub fn parse<'a>(args: &[&'a str]) -> Result<Command<'a>, &'static str> {
@@ -76,21 +77,30 @@ fn execute<'a>(selector: &'a str, flags: &[&'a str]) -> Result<ExecuteArgs<'a>, 
     let mut profile = None;
     let mut url = None;
     let mut fixture = None;
-    let (pairs, remainder) = flags.as_chunks::<2>();
-    for pair in pairs {
-        let slot = match pair[0] {
+    let mut verbose = false;
+    let mut flags = flags.iter().copied();
+    while let Some(flag) = flags.next() {
+        if flag == "--verbose" {
+            if std::mem::replace(&mut verbose, true) {
+                return Err("--verbose can appear only once");
+            }
+            continue;
+        }
+        let slot = match flag {
             "--root" => &mut root,
             "--profile" => &mut profile,
             "--url" => &mut url,
             "--fixture" => &mut fixture,
             _ => return Err("unexpected execute argument; quote '*' to pass a literal wildcard"),
         };
-        if pair[1].is_empty() || pair[1].starts_with("--") || slot.replace(pair[1]).is_some() {
-            return Err("each execute option requires one nonempty value and can appear only once");
+        let invalid = "each execute option requires one nonempty value and can appear only once";
+        let value = flags
+            .next()
+            .filter(|value| !value.is_empty() && !value.starts_with("--"))
+            .ok_or(invalid)?;
+        if slot.replace(value).is_some() {
+            return Err(invalid);
         }
-    }
-    if !remainder.is_empty() {
-        return Err("unexpected execute argument; quote '*' to pass a literal wildcard");
     }
     Ok(ExecuteArgs {
         root: root.unwrap_or("."),
@@ -98,5 +108,6 @@ fn execute<'a>(selector: &'a str, flags: &[&'a str]) -> Result<ExecuteArgs<'a>, 
         profile,
         url,
         fixture,
+        verbose,
     })
 }

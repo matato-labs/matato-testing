@@ -34,7 +34,7 @@ fn dispatch(command: Command<'_>) -> Result<u8, &'static str> {
 }
 
 fn execute(args: ExecuteArgs<'_>) -> Result<u8, &'static str> {
-    print_output(execution::run(ExecuteRequest {
+    let request = ExecuteRequest {
         root: args.root.into(),
         selector: Selector::parse(args.selector)?,
         bindings: Bindings {
@@ -42,12 +42,16 @@ fn execute(args: ExecuteArgs<'_>) -> Result<u8, &'static str> {
             url: args.url.map(str::to_owned),
             fixture: args.fixture.map(str::to_owned),
         },
-    })?)
+    };
+    print_output(execution::run_with_terminal(request, args.verbose)?)
 }
 
 fn print_output(output: execution::Output) -> Result<u8, &'static str> {
-    println!("{}", output.summary);
-    println!("{}", output.report);
+    println!(
+        "{}\n\n{}",
+        output.summary.trim_end(),
+        output.report.trim_end()
+    );
     Ok(output.code)
 }
 

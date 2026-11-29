@@ -134,7 +134,7 @@ fn websocket_wait_fails_at_the_deadline_and_drops_the_connection() {
     });
     let (_, report) = read_report(project.cli(&["execute", "widget-check"], None), 1);
     assert!(report.contains("Scenario stream: fail"));
-    assert!(report.contains("widget-check/stream/next (replay): not_run"));
+    assert!(report.contains("Step next (replay): not_run"));
     server.join().unwrap();
     unreachable_before_replay(listener);
 }

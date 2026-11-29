@@ -266,34 +266,57 @@ fn selectors_and_help_use_only_public_commands(pilot: Pilot) {
 
 fn clean_checkout_passes_and_failed_run_preserves_baseline(pilot: Pilot) {
     let commit = pilot.git(&["rev-parse", "HEAD"]);
-    let (pass_path, pass) = pilot.report(
-        pilot.cli("managed").output().unwrap(),
-        Status::Pass,
-        Cleanup::Passed,
-    );
+    let output = pilot.cli("managed").output().unwrap();
+    let terminal = std::str::from_utf8(&output.stdout).unwrap();
+    for scenario in ["order.accepted", "order.payment-declined"] {
+        assert!(
+            terminal
+                .lines()
+                .any(|row| row.split_whitespace().take(2).eq([scenario, "PASS"]))
+        );
+    }
+    assert!(terminal.contains("2/2 scenarios passed") && terminal.contains("Report: "));
+    assert!(!terminal.contains("Step ") && !terminal.contains("Start Git:"));
+    let (pass_path, pass) = pilot.report(output, Status::Pass, Cleanup::Passed);
     assert!(pass.contains(&commit));
-    assert!(pass.contains("Scenario order.accepted: pass"));
+    assert!(pass.contains("| order-flow | order.accepted | PASS |"));
+    let accepted = pass
+        .split("### Scenario order.accepted: pass")
+        .nth(1)
+        .unwrap();
+    assert!(
+        accepted
+            .split("### Scenario ")
+            .next()
+            .unwrap()
+            .contains("- Step process (replay): pass")
+    );
     let baseline = pilot.root().join(BASELINE);
     assert!(!baseline.exists());
     fs::create_dir_all(baseline.parent().unwrap()).unwrap();
     fs::write(&baseline, b"historical evidence").unwrap();
     pilot.assert_stopped();
 
-    let (fail_path, fail) = pilot.report(
-        pilot
-            .cli("managed")
-            .env("PILOT_ASSERTION_FAILURE", "1")
-            .output()
-            .unwrap(),
-        Status::Fail,
-        Cleanup::Passed,
-    );
+    let output = pilot
+        .cli("managed")
+        .env("PILOT_ASSERTION_FAILURE", "1")
+        .output()
+        .unwrap();
+    let terminal = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(terminal.contains("First issue: Scenario order.accepted: fail"));
+    assert!(terminal.contains("failing step:"));
+    let (fail_path, fail) = pilot.report(output, Status::Fail, Cleanup::Passed);
     assert_ne!(pass_path, fail_path);
     assert_eq!(fs::read_to_string(pass_path).unwrap(), pass);
     assert!(fail.contains("Scenario order.accepted: fail"));
     assert!(fail.contains("Scenario order.payment-declined: pass"));
     assert!(fail.contains("recipe-reported"));
     assert!(!fail.contains("injected-acceptance-fault"));
+    let verbose = success(pilot.cli("managed").arg("--verbose"));
+    let trace = std::str::from_utf8(&verbose.stdout).unwrap();
+    assert!(
+        trace.contains("Start Git:") && trace.contains("Step order-flow/order.accepted/process")
+    );
     assert_eq!(fs::read(&baseline).unwrap(), b"historical evidence");
     pilot.assert_stopped();
 }

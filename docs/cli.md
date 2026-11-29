@@ -107,7 +107,7 @@ Legacy V1 command, V2 HTTP, and approved V3 suites still replay. `run`, `validat
 
 ### Reports
 
-Read the fresh redacted `.matato-testing/results/runs/<run-id>/report.md` if the CLI prints a path. Do not substitute an old report.
+The terminal shows a scenario table and the first issue, if any. Add `--verbose` to `execute` for the full step trace. Read the fresh redacted `.matato-testing/results/runs/<run-id>/report.md` for details grouped by scenario and Git provenance. Do not substitute an old report.
 
 | Exit | Result |
 | --- | --- |

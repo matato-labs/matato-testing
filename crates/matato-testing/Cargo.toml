@@ -7,6 +7,7 @@ edition = "2024"
 browser = ["dep:playwright-rs", "dep:tempfile", "dep:tokio", "dep:tracing"]
 
 [dependencies]
+comfy-table = { version = "8.0.1", default-features = false }
 playwright-rs = { version = "=0.21.1", default-features = false, features = ["ring"], optional = true }
 pulldown-cmark = { version = "0.13", default-features = false }
 ring = "0.17"
