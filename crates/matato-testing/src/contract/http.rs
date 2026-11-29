@@ -13,6 +13,8 @@ use url::Url;
 pub struct HttpSuite {
     version: u32,
     pub id: String,
+    kind: Option<String>,
+    base_url: Option<String>,
     pub scenarios: Vec<HttpScenario>,
     approval: Option<Approval>,
 }
@@ -39,8 +41,22 @@ pub struct Step {
     pub id: String,
     #[serde(deserialize_with = "method")]
     pub method: Method,
+    #[serde(default)]
     pub path: String,
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub query: Vec<(String, String)>,
+    #[serde(default, deserialize_with = "json_body")]
     pub body: Option<Value>,
+    pub body_text: Option<String>,
+    pub body_bytes: Option<Vec<u8>>,
+    #[serde(default)]
+    pub body_captures: BTreeMap<String, String>,
+    pub poll: Option<Poll>,
+    #[serde(skip)]
+    pub(crate) direct: bool,
     pub status: u16,
     pub text: Option<String>,
     #[serde(default)]
@@ -50,6 +66,13 @@ pub struct Step {
     pub precondition: bool,
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Poll {
+    pub timeout_ms: u64,
+    pub interval_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -102,11 +125,34 @@ pub(super) fn base_url(target: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-pub(super) fn validate_suite(suite: HttpSuite, id: &str) -> Result<HttpSuite, String> {
-    if suite.version != 2 || suite.id != id || suite.scenarios.is_empty() {
-        return Err(
-            "HTTP suite must have version 2, a matching ID, and at least one scenario".into(),
-        );
+pub(super) fn direct_suite(
+    bytes: &[u8],
+    id: &str,
+    override_url: Option<&str>,
+) -> Result<super::Resolved, &'static str> {
+    let suite = serde_json::from_slice(bytes).map_err(|_| "invalid direct HTTP manifest")?;
+    let suite = validate_suite(suite, id).map_err(|_| "invalid HTTP scenario or step")?;
+    let url = base_url(
+        override_url
+            .or(suite.base_url.as_deref())
+            .unwrap_or_default(),
+    )
+    .map_err(|_| "invalid HTTP base URL")?;
+    Ok(super::Resolved::Http(suite, url))
+}
+
+pub(super) fn validate_suite(mut suite: HttpSuite, id: &str) -> Result<HttpSuite, String> {
+    let direct = suite.version == 5;
+    if suite.id != id || suite.scenarios.is_empty() {
+        return Err("HTTP suite must have a matching ID and at least one scenario".into());
+    }
+    if direct {
+        if suite.kind.as_deref() != Some("http") || suite.approval.is_some() {
+            return Err("direct HTTP suites require kind http and no approval".into());
+        }
+        base_url(suite.base_url.as_deref().ok_or("missing base_url")?)?;
+    } else if suite.version != 2 || suite.kind.is_some() || suite.base_url.is_some() {
+        return Err("invalid legacy HTTP suite".into());
     }
     if let Some(approval) = &suite.approval
         && (approval.revision == 0
@@ -116,23 +162,27 @@ pub(super) fn validate_suite(suite: HttpSuite, id: &str) -> Result<HttpSuite, St
         return Err("approval requires a positive revision, reference, and plan".into());
     }
     let mut ids = BTreeSet::new();
-    for scenario in &suite.scenarios {
-        unique(&mut ids, &scenario.id)?;
+    for scenario in &mut suite.scenarios {
         scenario
-            .validate()
+            .validate(direct)
             .map_err(|e| format!("scenario {}: {e}", scenario.id))?;
+        unique(&mut ids, &scenario.id)?;
     }
     Ok(suite)
 }
 
 impl HttpScenario {
-    fn validate(&self) -> Result<(), String> {
+    fn validate(&mut self, direct: bool) -> Result<(), String> {
         if self.steps.is_empty() {
             return Err("scenario must contain at least one step".into());
         }
         let mut ids = BTreeSet::new();
         let mut captures = BTreeSet::new();
-        for step in self.steps.iter().chain(self.cleanup.iter()) {
+        for step in self.steps.iter_mut().chain(self.cleanup.iter_mut()) {
+            step.direct = direct;
+            if !direct && step.body == Some(Value::Null) {
+                step.body = None;
+            }
             unique(&mut ids, &step.id)?;
             step.validate(&captures)
                 .map_err(|e| format!("step {}: {e}", step.id))?;
@@ -141,13 +191,17 @@ impl HttpScenario {
             }
         }
         if let Some(cleanup) = &self.cleanup
-            && (cleanup.method != Method::DELETE
-                || cleanup.precondition
-                || !cleanup
-                    .segments()
-                    .any(|segment| variable(segment).is_some()))
+            && (cleanup.precondition
+                || if direct {
+                    cleanup.poll.is_some()
+                } else {
+                    cleanup.method != Method::DELETE
+                        || !cleanup
+                            .segments()
+                            .any(|segment| variable(segment).is_some())
+                })
         {
-            return Err("cleanup must DELETE a resource using a captured ID".into());
+            return Err("invalid cleanup request".into());
         }
         Ok(())
     }
@@ -155,26 +209,24 @@ impl HttpScenario {
 
 impl Step {
     pub fn segments(&self) -> impl Iterator<Item = &str> {
-        self.path[1..]
+        self.path
+            .trim_start_matches('/')
             .split('/')
             .filter(|segment| !segment.is_empty())
     }
 
     fn validate(&self, captures: &BTreeSet<&str>) -> Result<(), String> {
-        if !self.path.starts_with('/') || self.path.contains("//") {
-            return Err("path must start with one slash and have no empty segments".into());
-        }
-        for segment in self.segments() {
-            match variable(segment) {
-                Some(name) if captures.contains(name) => (),
-                None if path_segment(segment) => (),
-                _ => return Err("path contains an invalid segment or unknown capture".into()),
-            }
+        self.validate_target(captures)?;
+        if self.direct {
+            self.validate_options(captures)?;
+        } else if !self.legacy_options() {
+            return Err("direct HTTP options require version 5".into());
         }
         if !(200..=599).contains(&self.status) || !(1..=MAX_TIMEOUT_MS).contains(&self.timeout_ms) {
             return Err("invalid HTTP status or timeout_ms".into());
         }
-        if self.precondition && (self.method != Method::GET || self.body.is_some()) {
+        if !self.direct && self.precondition && (self.method != Method::GET || self.body.is_some())
+        {
             return Err("preconditions must use GET without a body".into());
         }
         if self.text.is_some() && (!self.json.is_empty() || self.capture.is_some()) {
@@ -193,8 +245,86 @@ impl Step {
         Ok(())
     }
 
+    fn validate_target(&self, captures: &BTreeSet<&str>) -> Result<(), String> {
+        if let Some(url) = &self.url {
+            if !self.direct || !self.path.is_empty() {
+                return Err("absolute url requires version 5 and no path".into());
+            }
+            let url = Url::parse(url).map_err(|_| "invalid request URL")?;
+            base_url(&url[..url::Position::AfterPath])?;
+            return if url.fragment().is_none() {
+                Ok(())
+            } else {
+                Err("request URL cannot contain a fragment".into())
+            };
+        }
+        if !self.path.starts_with('/')
+            || self.path.contains(['?', '#', '\\', '\r', '\n'])
+            || (!self.direct && self.path.contains("//"))
+        {
+            return Err("invalid HTTP path".into());
+        }
+        for segment in self.segments() {
+            match variable(segment) {
+                Some(name) if captures.contains(name) => (),
+                None if self.direct || path_segment(segment) => (),
+                _ => return Err("path contains an invalid segment or unknown capture".into()),
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_options(&self, captures: &BTreeSet<&str>) -> Result<(), String> {
+        let bodies = [
+            self.body.is_some(),
+            self.body_text.is_some(),
+            self.body_bytes.is_some(),
+        ];
+        if bodies.into_iter().filter(|present| *present).count() > 1 {
+            return Err("specify one request body".into());
+        }
+        if self.body_captures.iter().any(|(field, name)| {
+            !captures.contains(name.as_str())
+                || self
+                    .body
+                    .as_ref()
+                    .and_then(|body| body.pointer(field))
+                    .is_none()
+        }) {
+            return Err(
+                "body_captures must point to an existing JSON field and earlier capture".into(),
+            );
+        }
+        if self
+            .headers
+            .iter()
+            .any(|(name, value)| !valid_header(name, value))
+        {
+            return Err("invalid HTTP request header".into());
+        }
+        if let Some(poll) = &self.poll
+            && (!(1..=MAX_TIMEOUT_MS).contains(&poll.timeout_ms)
+                || !(1..=poll.timeout_ms).contains(&poll.interval_ms))
+        {
+            return Err("invalid poll timeout_ms or interval_ms".into());
+        }
+        Ok(())
+    }
+
+    fn legacy_options(&self) -> bool {
+        matches!(
+            self.method,
+            Method::GET | Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+        ) && self.headers.is_empty()
+            && self.query.is_empty()
+            && self.body_text.is_none()
+            && self.body_bytes.is_none()
+            && self.body_captures.is_empty()
+            && self.poll.is_none()
+    }
+
     fn valid_capture(&self, capture: &Capture) -> bool {
-        self.method == Method::POST
+        (self.direct || self.method == Method::POST)
             && (200..300).contains(&self.status)
             && pointer(&capture.pointer)
     }
@@ -237,13 +367,17 @@ fn default_timeout() -> u64 {
     5_000
 }
 
+fn json_body<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
 fn method<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Method, D::Error> {
-    match String::deserialize(deserializer)?.as_str() {
-        "GET" => Ok(Method::GET),
-        "POST" => Ok(Method::POST),
-        "PUT" => Ok(Method::PUT),
-        "PATCH" => Ok(Method::PATCH),
-        "DELETE" => Ok(Method::DELETE),
-        _ => Err(serde::de::Error::custom("unsupported HTTP method")),
-    }
+    String::deserialize(deserializer)?
+        .parse()
+        .map_err(serde::de::Error::custom)
+}
+
+fn valid_header(name: &str, value: &str) -> bool {
+    ureq::http::HeaderName::from_bytes(name.as_bytes()).is_ok()
+        && ureq::http::HeaderValue::from_str(value).is_ok()
 }

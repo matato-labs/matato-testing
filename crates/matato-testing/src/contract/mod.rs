@@ -150,6 +150,7 @@ struct RecipeHeader {
 pub(crate) struct Identity {
     pub kind: Kind,
     pub scenarios: Vec<String>,
+    pub(crate) direct_http: bool,
     pub(super) approved: bool,
     pub(super) verified: bool,
 }
@@ -161,7 +162,7 @@ pub(crate) fn identity(bytes: &[u8], id: &str) -> Result<Identity, &'static str>
     }
     let (kind, scenarios) = match (h.version, h.kind, h.recipe, h.scenarios) {
         (1, None, None, Some(s)) => (Kind::Command, s),
-        (2, None, None, Some(s)) => (Kind::Http, s),
+        (2, None, None, Some(s)) | (5, Some(Kind::Http), None, Some(s)) => (Kind::Http, s),
         (3 | 4, Some(Kind::Browser), None, Some(s)) => (Kind::Browser, s),
         (3 | 4, Some(kind @ (Kind::Command | Kind::Http)), Some(r), None) => {
             if r.id != id || r.version != if kind == Kind::Command { 1 } else { 2 } {
@@ -180,7 +181,8 @@ pub(crate) fn identity(bytes: &[u8], id: &str) -> Result<Identity, &'static str>
     Ok(Identity {
         kind,
         scenarios,
-        approved: h.version >= 3,
+        direct_http: h.version == 5,
+        approved: matches!(h.version, 3 | 4),
         verified: h.version == 4,
     })
 }

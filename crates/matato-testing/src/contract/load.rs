@@ -293,7 +293,7 @@ pub(super) fn requires_saved_loader(root: &Path, id: &str) -> Result<bool, Strin
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(manifest(root, id)
             .ok()
             .and_then(|bytes| identity(&bytes, id).ok())
-            .is_some_and(|h| h.approved)),
+            .is_some_and(|h| h.approved || h.direct_http)),
         Err(_) => Err("cannot inspect approval sidecar".into()),
     }
 }
@@ -553,6 +553,15 @@ pub(crate) fn preflight(
     validate_id(id).map_err(|_| "invalid suite ID")?;
     let bytes = manifest(root, id)?;
     let h = identity(&bytes, id)?;
+    if h.direct_http {
+        let directory = root.join(suite_dir(id));
+        if ["approval.json", "verification.json"].iter().any(|name| {
+            !matches!(fs::symlink_metadata(directory.join(name)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        }) {
+            return Err("direct HTTP suites do not use a sidecar");
+        }
+        return super::http::direct_suite(&bytes, id, bindings.url.as_deref());
+    }
     let mut binding = match h.kind {
         Kind::Command => Binding::Command {
             profile: bindings

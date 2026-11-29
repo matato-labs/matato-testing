@@ -16,7 +16,7 @@ function literalArgs(input: string): string[] | undefined {
 
 export default function (pi: ExtensionAPI) {
   pi.registerCommand("matato-testing", {
-    description: "Plan and verify MatatoTesting HTTP suites or execute saved suites",
+    description: "Draft a JSON suite or execute a saved MatatoTesting suite",
     handler: async (args, ctx) => {
       const show = (text: string) => {
         if (ctx.hasUI) ctx.ui.notify(text, "info");

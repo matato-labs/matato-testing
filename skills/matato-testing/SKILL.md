@@ -8,12 +8,11 @@ disable-model-invocation: true
 
 ## Plan
 
-1. Confirm the project Git root and the explicit disposable fixture. Ask for missing inputs and read relevant app code. Do not start, probe, or change the fixture.
-2. Draft one V4 `suite.json` for HTTP or read-only browser. Use stable scenario IDs and explicit assertions. Do not write test code, scripts, or fixtures. If the requested interface does not fit, report the blocker and stop.
-3. Stage the [draft bundle](../../docs/cli.md#draft-bundle): `matato-testing plan --root "$root" --draft-stdin < "$draft_json"`. Exit `2` with a draft ID means staged.
-4. Give the operator the draft ID and the [verify command](../../docs/cli.md#draft-and-verify). Run it only if they explicitly authorize this fixture and exact scope for this request and supply their policy file. Never create or change the policy. Report the verdict and fresh report path. Do not write under `suites/` or replay the suite yourself.
+1. Confirm the project Git root and explicit target. Ask for missing inputs and read the relevant app code. Do not contact or change the target.
+2. For HTTP, write one [V5 `suite.json`](../../docs/http-suites.md) under `.matato-testing/suites/<suite-id>/`. Use a new ID for a new suite. For read-only browser, follow the [V4 draft workflow](../../docs/cli.md#draft-and-verify). Do not write test code or change interfaces to work around a missing capability.
+3. Give the user the command to run and stop. Report any blocker. Do not run or verify the suite during planning.
 
 ## Execute
 
-1. Only on explicit request, run `matato-testing execute "$selector" --root "$root"` with the [required binding](../../docs/cli.md#execute). Ask for missing inputs. Use a trusted suite and disposable target. Do not replan, edit, or retry.
+1. Only on explicit request, run `matato-testing execute "$selector" --root "$root"` with any [required binding](../../docs/cli.md#execute). Use a trusted suite. Do not replan, edit, or retry.
 2. Report the verdict and fresh report path, if the CLI saved a report.

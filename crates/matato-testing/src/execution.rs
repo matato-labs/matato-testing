@@ -111,7 +111,7 @@ impl Execution {
             Ok(identity) => identity,
             Err(error) => return Ok(Disposition::Blocked(error)),
         };
-        if wildcard && !self.bindings.supplied(identity.kind) {
+        if wildcard && !identity.direct_http && !self.bindings.supplied(identity.kind) {
             let reason = match identity.kind {
                 contract::Kind::Command => "excluded: command suite requires --profile",
                 contract::Kind::Http => "excluded: HTTP suite requires --url",

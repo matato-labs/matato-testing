@@ -24,7 +24,7 @@ use url::Url;
 
 const BODY_LIMIT: u64 = 1024 * 1024;
 
-type Captures = BTreeMap<String, String>;
+type Captures = BTreeMap<String, Value>;
 
 pub fn run(suite: &HttpSuite, target: &Url) -> (Vec<ScenarioResult>, Cleanup, Option<String>) {
     let mut cleanup = Cleanup::NotRequired;
@@ -276,6 +276,7 @@ fn run_scenario<'a>(
             execute(step, target, &mut captured, &mut observation)
         };
         if let Some(capture) = &step.capture
+            && !step.direct
             && observation.attempted
             && !captured.contains_key(&capture.name)
         {
@@ -385,17 +386,39 @@ fn step_evidence(
 }
 
 fn endpoint(step: &Step, target: &Url, captured: &Captures) -> Option<Url> {
-    let mut url = target.clone();
+    let mut url = if let Some(url) = &step.url {
+        Url::parse(url).ok()?
+    } else {
+        let mut url = target.clone();
+        url.set_path(&request_path(step, target, captured)?);
+        url
+    };
+    if !step.query.is_empty() {
+        url.query_pairs_mut().extend_pairs(&step.query);
+    }
+    Some(url)
+}
+
+fn request_path(step: &Step, target: &Url, captured: &Captures) -> Option<String> {
     let mut path = target.path().trim_end_matches('/').to_owned();
     for segment in step.path[1..].split('/') {
         path.push('/');
-        path.push_str(match http::variable(segment) {
-            Some(name) => captured.get(name)?,
-            None => segment,
-        });
+        if let Some(name) = http::variable(segment) {
+            path.push_str(&capture_segment(captured.get(name)?)?);
+        } else {
+            path.push_str(segment);
+        }
     }
-    url.set_path(&path);
-    Some(url)
+    Some(path)
+}
+
+fn capture_segment(value: &Value) -> Option<String> {
+    let id = match value {
+        Value::String(id) => id.clone(),
+        Value::Number(id) if id.is_u64() => id.to_string(),
+        _ => return None,
+    };
+    http::path_segment(&id).then_some(id)
 }
 
 fn safe_headers(headers: &HeaderMap) -> SafeHeaders {
@@ -411,7 +434,12 @@ fn execute(
     captured: &mut Captures,
     observation: &mut Observation,
 ) -> Result<(), Issue> {
-    execute_inner(step, target, captured, observation).map_err(|mut issue| {
+    let timeout = Duration::from_millis(step.timeout_ms);
+    let result = match &step.poll {
+        Some(poll) => poll_until(step, target, captured, observation, poll),
+        None => execute_inner(step, target, captured, observation, timeout),
+    };
+    result.map_err(|mut issue| {
         if step.precondition && issue.compared.is_some() {
             issue.diagnostic = Diagnostic::PreconditionFailed;
         }
@@ -419,28 +447,62 @@ fn execute(
     })
 }
 
+fn poll_until(
+    step: &Step,
+    target: &Url,
+    captured: &mut Captures,
+    observation: &mut Observation,
+    poll: &http::Poll,
+) -> Result<(), Issue> {
+    let deadline = Instant::now() + Duration::from_millis(poll.timeout_ms);
+    let interval = Duration::from_millis(poll.interval_ms);
+    let timeout = Duration::from_millis(step.timeout_ms);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        *observation = Observation::default();
+        let result = execute_inner(step, target, captured, observation, timeout.min(remaining));
+        if !result.as_ref().is_err_and(|issue| issue.compared.is_some()) {
+            return result;
+        }
+        wait_until((Instant::now() + interval).min(deadline));
+        if runtime::is_cancelled() {
+            return Err(Issue::blocked(Diagnostic::Cancelled, "run cancelled"));
+        }
+        if Instant::now() >= deadline {
+            return result;
+        }
+    }
+}
+
+fn wait_until(ready: Instant) {
+    while !runtime::is_cancelled() && Instant::now() < ready {
+        std::thread::sleep(
+            ready
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(25)),
+        );
+    }
+}
+
 fn execute_inner(
     step: &Step,
     target: &Url,
     captured: &mut Captures,
     observation: &mut Observation,
+    timeout: Duration,
 ) -> Result<(), Issue> {
     let url =
         endpoint(step, target, captured).ok_or_else(|| Issue::transport("missing captured ID"))?;
     let agent: Agent = Agent::config_builder()
-        .timeout_global(Some(Duration::from_millis(step.timeout_ms)))
+        .timeout_global(Some(timeout))
         .max_redirects(0)
         .http_status_as_error(false)
         .proxy(None)
         .build()
         .into();
-    let mut request = Request::builder().method(&step.method).uri(url.as_str());
-    if step.body.is_some() {
-        request = request.header("Content-Type", "application/json");
-    }
-    let body = step.body.as_ref().map(Value::to_string).unwrap_or_default();
-    let request = request.body(body.as_bytes()).map_err(Issue::transport)?;
+    let request = request(step, &url, captured)?;
     let headers = safe_headers(request.headers());
+    let body_len = request.body().len();
     observation.attempted = true;
     let mut response = agent.run(request).map_err(Issue::transport)?;
     // A response confirms the exchange. A transport error does not prove a send.
@@ -448,7 +510,7 @@ fn execute_inner(
         step.method.as_str(),
         url.path(),
         headers,
-        SafeValue::bytes(Some(body.len()), body.len() as u64 > BODY_LIMIT),
+        SafeValue::bytes(Some(body_len), body_len as u64 > BODY_LIMIT),
     ));
     let status = response.status().as_u16();
     let observed = observation.response.insert(HttpResponse {
@@ -482,6 +544,45 @@ fn execute_inner(
     assert_body(step, &body, captured)
 }
 
+fn request(step: &Step, url: &Url, captures: &Captures) -> Result<Request<Vec<u8>>, Issue> {
+    let mut request = Request::builder().method(&step.method).uri(url.as_str());
+    for (name, value) in &step.headers {
+        request = request.header(name, value);
+    }
+    if step.body.is_some()
+        && request
+            .headers_ref()
+            .is_some_and(|h| !h.contains_key(header::CONTENT_TYPE))
+    {
+        request = request.header(header::CONTENT_TYPE, "application/json");
+    }
+    request
+        .body(request_body(step, captures)?)
+        .map_err(Issue::transport)
+}
+
+fn request_body(step: &Step, captures: &Captures) -> Result<Vec<u8>, Issue> {
+    let Some(mut body) = step.body.clone() else {
+        return Ok(step.body_bytes.clone().unwrap_or_else(|| {
+            step.body_text
+                .as_deref()
+                .unwrap_or_default()
+                .as_bytes()
+                .to_vec()
+        }));
+    };
+    for (pointer, name) in &step.body_captures {
+        let value = captures
+            .get(name)
+            .ok_or_else(|| Issue::transport("missing captured value"))?;
+        let field = body
+            .pointer_mut(pointer)
+            .ok_or_else(|| Issue::transport("invalid body capture pointer"))?;
+        *field = value.clone();
+    }
+    serde_json::to_vec(&body).map_err(Issue::transport)
+}
+
 fn assert_body(step: &Step, body: &[u8], captured: &mut Captures) -> Result<(), Issue> {
     if let Some(expected) = &step.text {
         return if body == expected.as_bytes() {
@@ -504,18 +605,13 @@ fn assert_body(step: &Step, body: &[u8], captured: &mut Captures) -> Result<(), 
         }
     })?;
     if let Some(capture) = &step.capture {
-        let id = json
+        let value = json
             .pointer(&capture.pointer)
-            .and_then(|value| match value {
-                Value::String(id) => Some(id.clone()),
-                Value::Number(id) if id.is_u64() => Some(id.to_string()),
-                _ => None,
-            })
-            .filter(|id| http::path_segment(id))
+            .filter(|value| step.direct || capture_segment(value).is_some())
             .ok_or_else(|| {
                 Issue::transport("could not read created resource ID; cleanup may be required")
             })?;
-        captured.insert(capture.name.clone(), id);
+        captured.insert(capture.name.clone(), value.clone());
     }
     for (pointer, expected) in &step.json {
         if json.pointer(pointer) != Some(expected) {

@@ -2,8 +2,9 @@
 
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
-    io::{BufRead, BufReader, ErrorKind, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -172,8 +173,14 @@ fn fixture(
 }
 
 fn accept_request(listener: &TcpListener, request: &str) -> TcpStream {
+    let mut stream = accept(listener, request);
+    read_request(&mut stream, request);
+    stream
+}
+
+fn accept(listener: &TcpListener, request: &str) -> TcpStream {
     let start = Instant::now();
-    let mut stream = loop {
+    let stream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
             Err(e)
@@ -188,8 +195,13 @@ fn accept_request(listener: &TcpListener, request: &str) -> TcpStream {
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
-    let mut reader = BufReader::new(&mut stream);
+    stream
+}
+
+fn read_request(stream: &mut TcpStream, request: &str) -> (BTreeMap<String, String>, Vec<u8>) {
+    let mut reader = BufReader::new(stream);
     let mut line = String::new();
+    let mut headers = BTreeMap::new();
     reader.read_line(&mut line).unwrap();
     assert_eq!(line.trim_end(), format!("{request} HTTP/1.1"));
     loop {
@@ -197,8 +209,15 @@ fn accept_request(listener: &TcpListener, request: &str) -> TcpStream {
         if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
             break;
         }
+        let (name, value) = line.split_once(':').unwrap();
+        headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
     }
-    stream
+    let len = headers
+        .get("content-length")
+        .map_or(0, |len| len.parse().unwrap());
+    let mut body = vec![0; len];
+    reader.read_exact(&mut body).unwrap();
+    (headers, body)
 }
 
 fn unreachable_before_replay(listener: TcpListener) {
@@ -270,6 +289,99 @@ fn publishes_exact_full_pass_and_replays_without_policy_or_planner() {
 }
 
 #[test]
+fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let project = Project::new(&listener);
+    fs::remove_file(project.path("fixture.json")).unwrap();
+    let suite = json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
+    "scenarios":[{"id":"publish-and-poll","steps":[
+        {"id":"publish","method":"POST","path":"/publish","query":[["tag","one"],["tag","two"]],
+            "headers":[["Authorization","Bearer test-only-secret"]],"body":{"value":"widget"},
+            "status":202,"capture":{"name":"job","pointer":"/id"}},
+        {"id":"poll","method":"POST","url":format!("{}poll?view=full",project.url),
+            "body":{"job_id":null},"body_captures":{"/job_id":"job"},"status":200,
+            "json":{"/state":"done","/result":"widget"},"poll":{"timeout_ms":2000,"interval_ms":25}},
+        {"id":"options","method":"OPTIONS","path":"/jobs/{job}","status":204}
+    ]}]});
+    fs::create_dir_all(project.path(SUITE)).unwrap();
+    fs::write(
+        project.path(&format!("{SUITE}/suite.json")),
+        suite.to_string(),
+    )
+    .unwrap();
+    let server = thread::spawn(move || {
+        for (request, expected, status, response) in [
+            (
+                "POST /publish?tag=one&tag=two",
+                Some(json!({"value":"widget"})),
+                202,
+                r#"{"id":42}"#,
+            ),
+            (
+                "POST /poll?view=full",
+                Some(json!({"job_id":42})),
+                200,
+                r#"{"state":"pending"}"#,
+            ),
+            (
+                "POST /poll?view=full",
+                Some(json!({"job_id":42})),
+                200,
+                r#"{"state":"done","result":"widget"}"#,
+            ),
+            ("OPTIONS /jobs/42", None, 204, ""),
+        ] {
+            let mut stream = accept(&listener, request);
+            let (headers, body) = read_request(&mut stream, request);
+            if let Some(expected) = expected {
+                assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+                assert_eq!(headers["content-type"], "application/json");
+            } else {
+                assert!(body.is_empty());
+            }
+            if status == 202 {
+                assert_eq!(headers["authorization"], "Bearer test-only-secret");
+            }
+            write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+        }
+    });
+    let (_, report) = read_report(project.cli(&["execute", "*"], None), 0);
+    assert!(report.contains("Scenario publish-and-poll: pass"));
+    assert!(!report.contains("test-only-secret"));
+    assert_eq!(fs::read_dir(project.path(SUITE)).unwrap().count(), 1);
+    server.join().unwrap();
+}
+
+#[test]
+fn an_unmet_poll_fails_at_the_deadline_without_running_later_steps() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let project = Project::new(&listener);
+    let suite = json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
+    "scenarios":[{"id":"work","steps":[
+        {"id":"wait","method":"GET","path":"/jobs/current","status":200,"text":"done",
+            "poll":{"timeout_ms":400,"interval_ms":400}},
+        {"id":"next","method":"POST","path":"/next","status":204}
+    ]}]});
+    fs::create_dir_all(project.path(SUITE)).unwrap();
+    fs::write(
+        project.path(&format!("{SUITE}/suite.json")),
+        suite.to_string(),
+    )
+    .unwrap();
+    let server = fixture(
+        listener.try_clone().unwrap(),
+        vec![Exchange("GET /jobs/current", 200, "pending")],
+        |_| {},
+    );
+    let (_, report) = read_report(project.cli(&["execute", "widget-check"], None), 1);
+    assert!(report.contains("Scenario work: fail"));
+    assert!(report.contains("widget-check/work/next (replay): not_run"));
+    server.join().unwrap();
+    unreachable_before_replay(listener);
+}
+
+#[test]
 fn blocks_out_of_scope_or_unowned_writes_before_any_fixture_io() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let project = Project::new(&listener);
@@ -295,6 +407,17 @@ fn blocks_out_of_scope_or_unowned_writes_before_any_fixture_io() {
         m["recipe"]["scenarios"][0]["steps"][0]["path"] = json!("/other")
     });
     project.verify(&project.stage(&outside), 2);
+    let mut query = draft.clone();
+    change_manifest(&mut query, |m| {
+        m["recipe"]["scenarios"][0]["steps"][0]["query"] = json!([["mode", "other"]]);
+    });
+    assert_eq!(
+        project
+            .cli(&["plan", "--draft-stdin"], Some(&query))
+            .status
+            .code(),
+        Some(3)
+    );
     let mut v3 = draft.clone();
     change_manifest(&mut v3, |m| m["version"] = json!(3));
     let (_, report) = project.verify(&project.stage(&v3), 2);

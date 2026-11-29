@@ -1,6 +1,6 @@
 # MatatoTesting CLI
 
-New HTTP and read-only browser scenarios use one `suite.json`. Do not generate test code, scripts, or fixtures. If the format cannot express the scenario, report the blocker.
+New HTTP scenarios use one `suite.json`. The config describes the requests; an explicit `execute` runs them. Do not generate test code or scripts.
 
 ## Set up
 
@@ -8,9 +8,14 @@ New HTTP and read-only browser scenarios use one `suite.json`. Do not generate t
 2. Add the absolute `target/debug/` directory to `PATH`. Run from the project Git worktree root, which must have a commit, or pass `--root "$root"`.
 3. To use Pi, trust and load the package with `pi -e /absolute/path/to/matato-testing`. Ignore `.matato-testing/drafts/` and `.matato-testing/results/` in the project.
 
+## Write an HTTP suite
+
+1. Use `/matato-testing plan <request>` in Pi, or write [one HTTP config](http-suites.md) at `.matato-testing/suites/<suite-id>/suite.json`.
+2. Run `matato-testing execute <suite-id>` from the project root. No verification receipt or fixture policy is required. Only run trusted configs: requests can change the target.
+
 ## Draft and verify
 
-Use `/matato-testing plan <request>` in Pi, or follow these steps:
+Use this separate V4 workflow if you want policy-gated verification or need the existing read-only browser or pinned command formats:
 
 1. Write one [HTTP](http-suites.md) or [read-only browser](#optional-browser-adapter) `suite.json`. Put it in the [draft bundle](#draft-bundle).
 2. Stage with `matato-testing plan --root "$root" --draft-stdin < draft.json`. Exit `2` with a draft ID means staged. Nothing has run or been saved under `suites/`.
@@ -87,7 +92,7 @@ Use a saved suite ID or unique scenario ID. A suite ID takes precedence. Verifie
 
 | Suite | Required options |
 | --- | --- |
-| [HTTP](http-suites.md) | `--url <base-url>`, including any base path |
+| [HTTP](http-suites.md) | V5: uses `base_url` from the config; `--url` overrides it. V2–V4: `--url <base-url>` is required. |
 | Browser | `--url <origin> --fixture <id>` |
 | [Command](v1-contract.md) | `--profile <id>` |
 
@@ -96,7 +101,7 @@ matato-testing execute health-check --url http://127.0.0.1:18765
 matato-testing execute '*' --url http://127.0.0.1:18765
 ```
 
-In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the same options. Replay does not call an agent, edit assertions, or retry. Quote `'*'` in a shell. Wildcard runs in suite-ID order and skips known suite kinds without binding options. Invalid suites or no eligible suites block.
+In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the same options. Replay does not call an agent, edit assertions, or retry. Quote `'*'` in a shell. Wildcard runs in suite-ID order, includes V5 HTTP suites with configured URLs, and skips legacy suites that lack binding options. Invalid suites or no eligible suites block.
 
 Legacy V1 command, V2 HTTP, and approved V3 suites still replay. `run`, `validate`, and `publish-baseline` are not aliases.
 
