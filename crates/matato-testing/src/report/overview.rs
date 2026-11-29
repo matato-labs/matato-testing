@@ -1,6 +1,9 @@
 use super::{Output, RunSummary, SuiteRow, display_label, first_error, status};
-use crate::evidence::{Evidence, SafeScenarioResult, StepStatus};
-use comfy_table::{CellAlignment, ContentArrangement, LineStyle, Table, TableStyle};
+use crate::{
+    evidence::{Evidence, SafeScenarioResult, StepStatus},
+    terminal,
+};
+use comfy_table::{CellAlignment, Table};
 use std::{fmt::Write, time::Duration};
 
 const MAX_TERMINAL_ROWS: usize = 100;
@@ -36,17 +39,7 @@ pub fn terminal_overview(run: &RunSummary, evidence: Option<&Evidence>) -> Strin
 fn terminal_table(run: &RunSummary) -> Table {
     let show_suite = run.suites.len() != 1 || run.suites[0].id.as_str() != run.selector.as_str();
     let first = usize::from(!show_suite);
-    let mut table = Table::new();
-    table
-        .load_style(TableStyle::new().header_separator(LineStyle::none().fill('-').junction(' ')))
-        .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_width(80)
-        .set_header(
-            ["Suite", "Scenario", "Result", "Time"]
-                .into_iter()
-                .skip(first)
-                .collect::<Vec<_>>(),
-        );
+    let mut table = terminal::table(&["Suite", "Scenario", "Result", "Time"][first..]);
     if let Some(column) = table.column_mut(3 - first) {
         column.set_cell_alignment(CellAlignment::Right);
     }

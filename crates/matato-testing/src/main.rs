@@ -2,6 +2,7 @@ mod cli_args;
 
 use cli_args::{Command, ExecuteArgs, PlanInput};
 use matato_testing::{
+    describe,
     execution::{self, Bindings, ExecuteRequest, Selector},
     planning::{self, PlanOutcome},
 };
@@ -26,6 +27,10 @@ fn dispatch(command: Command<'_>) -> Result<u8, &'static str> {
     match command {
         Command::Help => {
             println!("{}", cli_args::USAGE);
+            Ok(0)
+        }
+        Command::Describe { root, id } => {
+            print!("{}", describe::run(Path::new(root), id)?);
             Ok(0)
         }
         Command::Execute(args) => execute(args),

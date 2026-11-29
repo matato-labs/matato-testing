@@ -33,6 +33,8 @@ struct Approval {
 #[serde(deny_unknown_fields)]
 pub struct HttpScenario {
     pub id: String,
+    #[serde(default, rename = "description")]
+    _description: serde::de::IgnoredAny,
     pub steps: Vec<ScenarioStep>,
     pub cleanup: Option<Step>,
 }
@@ -64,6 +66,8 @@ impl ScenarioStep {
 #[serde(deny_unknown_fields)]
 pub struct Step {
     pub id: String,
+    #[serde(default, rename = "description")]
+    _description: serde::de::IgnoredAny,
     #[serde(deserialize_with = "method")]
     pub method: Method,
     #[serde(default)]

@@ -13,9 +13,11 @@ This example publishes a job, captures its ID, and polls for the result. Use end
   "base_url": "http://127.0.0.1:18765",
   "scenarios": [{
     "id": "publish-and-poll",
+    "description": "A published job reaches completion and returns the original message.",
     "steps": [
       {
         "id": "publish",
+        "description": "Submit the job and capture its ID.",
         "method": "POST",
         "path": "/jobs",
         "body": {"message": "hello"},
@@ -24,6 +26,7 @@ This example publishes a job, captures its ID, and polls for the result. Use end
       },
       {
         "id": "wait",
+        "description": "Wait for this job to finish and check its result.",
         "method": "POST",
         "path": "/job-status",
         "body": {"id": null},
@@ -36,6 +39,8 @@ This example publishes a job, captures its ID, and polls for the result. Use end
   }]
 }
 ```
+
+Use a short `description` on each scenario and step. The string is optional for existing suites. It appears only in [`describe`](cli.md#describe), not in execution or reports.
 
 ## Step fields
 
@@ -58,13 +63,13 @@ Use the same V5 config. In the example above, insert `open` and `subscribe` befo
 
 ```json
 [
-  {"id":"open","connection":"events","websocket":{"action":"connect","url":"ws://127.0.0.1:18765/events"}},
-  {"id":"subscribe","connection":"events","websocket":{"action":"send","message":{"json":{"subscribe":"jobs"}}}},
-  {"id":"wait-event","connection":"events","timeout_ms":5000,"websocket":{
+  {"id":"open","description":"Open the job event stream.","connection":"events","websocket":{"action":"connect","url":"ws://127.0.0.1:18765/events"}},
+  {"id":"subscribe","description":"Subscribe to job events.","connection":"events","websocket":{"action":"send","message":{"json":{"subscribe":"jobs"}}}},
+  {"id":"wait-event","description":"Check completion for the captured job ID.","connection":"events","timeout_ms":5000,"websocket":{
     "action":"receive","json":{"/type":"completed"},"json_captures":{"/id":"job"},
     "capture":{"name":"result","pointer":"/result"}
   }},
-  {"id":"close","connection":"events","websocket":{"action":"close"}}
+  {"id":"close","description":"Close the event stream.","connection":"events","websocket":{"action":"close"}}
 ]
 ```
 

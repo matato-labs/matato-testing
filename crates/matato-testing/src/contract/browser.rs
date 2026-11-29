@@ -27,12 +27,16 @@ enum Kind {
 #[serde(deny_unknown_fields)]
 pub struct BrowserScenario {
     pub id: String,
+    #[serde(default, rename = "description")]
+    _description: serde::de::IgnoredAny,
     pub steps: Vec<Step>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct Step {
     pub id: String,
+    #[serde(default, rename = "description")]
+    _description: serde::de::IgnoredAny,
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
     #[serde(flatten)]

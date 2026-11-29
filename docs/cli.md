@@ -86,6 +86,17 @@ V4 command suites reuse an existing trusted harness. Use `kind: "command"`, a V1
 
 Pin the target, profile, lifecycle and replay entrypoints, and all helper files. Name extra inputs in the draft's `references`. Pin each invocation's program, args, cwd, and timeout. Do not edit the harness or depend on unpinned inputs or unknown host state. The [command contract](v1-contract.md) applies to staged and saved runs. Managed `stop` must verify that owned state is gone before exiting zero. V4 does not support external profiles.
 
+## Describe
+
+Review one scenario or all scenarios in a suite:
+
+```sh
+matato-testing describe publish-and-poll
+matato-testing describe job-check
+```
+
+Use `--root <git-root>` from another directory. In Pi, use `/matato-testing describe <id>`. The command reads only the saved manifest. It requires no target binding and creates no report. It shows the scenario description and an ordered table of step descriptions. Execution and reports omit these descriptions.
+
 ## Execute
 
 Use a saved suite ID or unique scenario ID. A suite ID takes precedence. Verified V4 and approved V3 suites require intact contents and the exact saved binding. Saved replay does not need the policy file or historical report.

@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-const usage = "Usage: /matato-testing plan <request> or /matato-testing execute <id|*> [CLI options]";
+const usage = "Usage: /matato-testing plan <request>, describe <id> [--root <path>], or execute <id|*> [CLI options]";
 
 // Only literal arguments. Quote a whole value to include spaces; never evaluate a shell.
 function literalArgs(input: string): string[] | undefined {
@@ -16,7 +16,7 @@ function literalArgs(input: string): string[] | undefined {
 
 export default function (pi: ExtensionAPI) {
   pi.registerCommand("matato-testing", {
-    description: "Draft a JSON suite or execute a saved MatatoTesting suite",
+    description: "Draft, describe, or execute a MatatoTesting suite",
     handler: async (args, ctx) => {
       const show = (text: string) => {
         if (ctx.hasUI) ctx.ui.notify(text, "info");
@@ -39,13 +39,17 @@ export default function (pi: ExtensionAPI) {
         pi.sendUserMessage(`/skill:matato-testing ${args.trim()}`, { expandPromptTemplates: true });
         return;
       }
-      const argv = operation === "execute" ? literalArgs(input) : undefined;
+      if (operation !== "describe" && operation !== "execute") {
+        show(usage);
+        return;
+      }
+      const argv = literalArgs(input);
       if (!argv?.length) {
         show(usage);
         return;
       }
-      // No shell expansion. The extension calls execute directly without a model.
-      const result = await pi.exec("matato-testing", ["execute", ...argv], { cwd: ctx.cwd });
+      // Pass literal arguments directly to the CLI without a model.
+      const result = await pi.exec("matato-testing", [operation, ...argv], { cwd: ctx.cwd });
       show([`MatatoTesting exit ${result.code}`, result.stdout.trimEnd(), result.stderr.trimEnd()].filter(Boolean).join("\n"));
     },
   });

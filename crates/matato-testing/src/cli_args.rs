@@ -5,11 +5,13 @@ pub const USAGE: &str = "Usage:
   matato-testing plan [--root <git-root>] --draft-stdin
   matato-testing plan [--root <git-root>] --verify <draft-id> --fixture-policy <file>
   matato-testing plan [--root <git-root>] --revise <draft-id>
+  matato-testing describe <suite-or-scenario-id> [--root <git-root>]
   matato-testing execute <id|'*'> [--root <git-root>] [--profile <id>] [--url <base-url>] [--fixture <id>] [--verbose]";
 
 pub enum Command<'a> {
     Help,
     Plan { root: &'a str, input: PlanInput<'a> },
+    Describe { root: &'a str, id: &'a str },
     Execute(ExecuteArgs<'a>),
 }
 
@@ -33,11 +35,21 @@ pub fn parse<'a>(args: &[&'a str]) -> Result<Command<'a>, &'static str> {
     match args {
         ["-h" | "--help"] => Ok(Command::Help),
         ["plan", args @ ..] => plan(args),
+        ["describe", id, flags @ ..] if !id.starts_with('-') => describe(id, flags),
         ["execute", selector, flags @ ..] if !selector.starts_with('-') => {
             execute(selector, flags).map(Command::Execute)
         }
-        _ => Err("expected plan or execute"),
+        _ => Err("expected plan, describe, or execute"),
     }
+}
+
+fn describe<'a>(id: &'a str, flags: &[&'a str]) -> Result<Command<'a>, &'static str> {
+    let root = match flags {
+        [] => ".",
+        ["--root", root] if !root.is_empty() && !root.starts_with("--") => *root,
+        _ => return Err("describe accepts one ID and an optional --root"),
+    };
+    Ok(Command::Describe { root, id })
 }
 
 fn plan<'a>(args: &[&'a str]) -> Result<Command<'a>, &'static str> {

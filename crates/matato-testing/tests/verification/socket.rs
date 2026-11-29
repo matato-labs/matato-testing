@@ -11,15 +11,15 @@ fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_even
     let project = Project::new(&http);
     fs::remove_file(project.path("fixture.json")).unwrap();
     let suite = json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
-    "scenarios":[{"id":"publish-and-consume","steps":[
+    "scenarios":[{"id":"publish-and-consume","description":"Receive the event for the published widget.\nCheck the job ID.\u{001b}[31m","steps":[
         {"id":"open","connection":"events","websocket":{"action":"connect",
             "url":format!("ws://{}/events",events.local_addr().unwrap()),
             "headers":[["Authorization","Bearer fixture-only-secret"]]}},
         {"id":"subscribe","connection":"events","websocket":{"action":"send",
             "message":{"json":{"subscribe":"widgets"}}}},
-        {"id":"publish","method":"POST","path":"/publish","body":{"widget":"example"},
+        {"id":"publish","description":"Publish a widget and save its job ID.","method":"POST","path":"/publish","body":{"widget":"example"},
             "status":202,"capture":{"name":"job","pointer":"/id"}},
-        {"id":"done","connection":"events","timeout_ms":2500,
+        {"id":"done","description":"Match the result to that job.","connection":"events","timeout_ms":2500,
             "websocket":{"action":"receive","json":{"/type":"completed"},
                 "json_captures":{"/id":"job"},"capture":{"name":"result","pointer":"/result"}}},
         {"id":"acknowledge","method":"POST","path":"/ack","status":204,
@@ -32,6 +32,7 @@ fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_even
         suite.to_string(),
     )
     .unwrap();
+    describe_before_replay(&project, &http, &events);
     let server = thread::spawn(move || {
         #[expect(
             clippy::result_large_err,
@@ -74,12 +75,32 @@ fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_even
         );
         assert!(socket.read().unwrap().is_close());
     });
-    let (_, report) = read_report(project.cli(&["execute", "widget-check"], None), 0);
+    let output = project.cli(&["execute", "widget-check", "--verbose"], None);
+    let terminal = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(!terminal.contains("published widget") && !terminal.contains("Match the result"));
+    let (_, report) = read_report(output, 0);
+    assert!(!report.contains("published widget") && !report.contains("Match the result"));
     assert!(report.contains("Scenario publish-and-consume: pass"));
     assert!(report.contains("websocket: Receive"));
     assert!(!report.contains("fixture-only-secret"));
     assert!(!report.contains("fixture-event-content"));
     server.join().unwrap();
+}
+
+fn describe_before_replay(project: &Project, http: &TcpListener, events: &TcpListener) {
+    let review = project.cli(&["describe", "publish-and-consume"], None);
+    assert!(review.status.success(), "{review:?}");
+    let text = String::from_utf8(review.stdout).unwrap();
+    assert!(text.contains("Suite: widget-check"));
+    assert!(text.contains("Scenario: publish-and-consume"));
+    assert!(text.contains("Receive the event for the published widget. Check the job ID."));
+    let publish = text.find("Publish a widget and save its job ID.").unwrap();
+    let consume = text.find("Match the result to that job.").unwrap();
+    assert!(publish < consume);
+    assert!(!text.contains('\u{001b}') && !text.contains("fixture-only-secret"));
+    assert!(!project.path(".matato-testing/results").exists());
+    unreachable_before_replay(http.try_clone().unwrap());
+    unreachable_before_replay(events.try_clone().unwrap());
 }
 
 fn json_exchange(

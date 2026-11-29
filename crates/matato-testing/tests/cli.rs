@@ -224,6 +224,15 @@ fn selectors_and_help_use_only_public_commands(pilot: Pilot) {
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("matato-testing plan "));
     assert!(help.contains("matato-testing execute "));
+    let describe = success(
+        Command::new(cli)
+            .args(["describe", "order-flow"])
+            .current_dir(pilot.root()),
+    );
+    let description = String::from_utf8(describe.stdout).unwrap();
+    assert!(description.contains("Scenario: order.accepted"));
+    assert!(description.contains("Scenario: order.payment-declined"));
+    assert!(description.contains("replay") && description.contains("No description."));
     for removed in ["run", "validate", "publish-baseline"] {
         assert!(!help.contains(&format!("matato-testing {removed} ")));
         let output = Command::new(cli)

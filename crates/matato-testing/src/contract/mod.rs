@@ -3,6 +3,7 @@ mod command;
 pub mod http;
 mod load;
 mod result;
+pub(crate) mod review;
 mod version;
 
 use serde::{Deserialize, Serialize};
@@ -156,6 +157,26 @@ pub(crate) struct Identity {
 }
 
 pub(crate) fn identity(bytes: &[u8], id: &str) -> Result<Identity, &'static str> {
+    let (version, kind, scenarios) = manifest_parts(bytes, id)?;
+    let scenarios = scenarios
+        .iter()
+        .filter_map(|s| s.get("id")?.as_str())
+        .filter(|id| validate_id(id).is_ok())
+        .map(str::to_owned)
+        .collect();
+    Ok(Identity {
+        kind,
+        scenarios,
+        direct_http: version == 5,
+        approved: matches!(version, 3 | 4),
+        verified: version == 4,
+    })
+}
+
+fn manifest_parts(
+    bytes: &[u8],
+    id: &str,
+) -> Result<(u32, Kind, Vec<serde_json::Value>), &'static str> {
     let h: Header = serde_json::from_slice(bytes).map_err(|_| "malformed suite manifest")?;
     if h.id != id {
         return Err("manifest ID does not match directory");
@@ -172,19 +193,7 @@ pub(crate) fn identity(bytes: &[u8], id: &str) -> Result<Identity, &'static str>
         }
         _ => return Err("unsupported suite manifest"),
     };
-    let scenarios = scenarios
-        .iter()
-        .filter_map(|s| s.get("id")?.as_str())
-        .filter(|id| validate_id(id).is_ok())
-        .map(str::to_owned)
-        .collect();
-    Ok(Identity {
-        kind,
-        scenarios,
-        direct_http: h.version == 5,
-        approved: matches!(h.version, 3 | 4),
-        verified: h.version == 4,
-    })
+    Ok((h.version, kind, scenarios))
 }
 
 pub(crate) fn discover(root: &Path) -> Result<Vec<String>, &'static str> {

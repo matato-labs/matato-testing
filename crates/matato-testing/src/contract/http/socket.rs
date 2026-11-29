@@ -8,6 +8,8 @@ use url::Url;
 #[serde(deny_unknown_fields)]
 pub struct SocketStep {
     pub id: String,
+    #[serde(default, rename = "description")]
+    _description: serde::de::IgnoredAny,
     pub connection: String,
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
