@@ -15,6 +15,7 @@ serde_json = "1"
 tempfile = { version = "3", optional = true }
 tokio = { version = "1.52", features = ["rt", "time", "process", "macros"], optional = true }
 tracing = { version = "0.1", optional = true }
+tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 url = "2"
 

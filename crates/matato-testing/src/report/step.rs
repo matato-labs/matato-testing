@@ -38,6 +38,12 @@ pub(super) fn step_line(
         StepPayload::Http { request, response } => {
             http_line(&mut line, request.as_ref(), response.as_ref())
         }
+        StepPayload::WebSocket { action, message } => {
+            let _ = write!(line, "; websocket: {action:?}");
+            if let Some(message) = message {
+                let _ = write!(line, "; message: {message}");
+            }
+        }
         StepPayload::Browser { action, screenshot } => {
             let _ = write!(line, "; browser: {action:?}; screenshot: ");
             screenshot_line(&mut line, screenshot, evidence, key, markdown && links);

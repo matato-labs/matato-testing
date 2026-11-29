@@ -1,0 +1,140 @@
+use super::*;
+
+#[test]
+fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_event() {
+    use tungstenite::{Message, accept_hdr, handshake::server::Request};
+
+    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+    let events = TcpListener::bind("127.0.0.1:0").unwrap();
+    http.set_nonblocking(true).unwrap();
+    events.set_nonblocking(true).unwrap();
+    let project = Project::new(&http);
+    fs::remove_file(project.path("fixture.json")).unwrap();
+    let suite = json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
+    "scenarios":[{"id":"publish-and-consume","steps":[
+        {"id":"open","connection":"events","websocket":{"action":"connect",
+            "url":format!("ws://{}/events",events.local_addr().unwrap()),
+            "headers":[["Authorization","Bearer fixture-only-secret"]]}},
+        {"id":"subscribe","connection":"events","websocket":{"action":"send",
+            "message":{"json":{"subscribe":"widgets"}}}},
+        {"id":"publish","method":"POST","path":"/publish","body":{"widget":"example"},
+            "status":202,"capture":{"name":"job","pointer":"/id"}},
+        {"id":"done","connection":"events","timeout_ms":2500,
+            "websocket":{"action":"receive","json":{"/type":"completed"},
+                "json_captures":{"/id":"job"},"capture":{"name":"result","pointer":"/result"}}},
+        {"id":"acknowledge","method":"POST","path":"/ack","status":204,
+            "body":{"result":null},"body_captures":{"/result":"result"}},
+        {"id":"close","connection":"events","websocket":{"action":"close"}}
+    ]}]});
+    fs::create_dir_all(project.path(SUITE)).unwrap();
+    fs::write(
+        project.path(&format!("{SUITE}/suite.json")),
+        suite.to_string(),
+    )
+    .unwrap();
+    let server = thread::spawn(move || {
+        #[expect(
+            clippy::result_large_err,
+            reason = "tungstenite fixes the callback signature"
+        )]
+        let mut socket = accept_hdr(
+            accept(&events, "WebSocket handshake"),
+            |request: &Request, response| {
+                assert_eq!(request.uri().path(), "/events");
+                assert_eq!(
+                    request.headers()["authorization"],
+                    "Bearer fixture-only-secret"
+                );
+                Ok(response)
+            },
+        )
+        .unwrap();
+        let subscription: Value =
+            serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(subscription, json!({"subscribe":"widgets"}));
+        json_exchange(
+            &http,
+            "POST /publish",
+            json!({"widget":"example"}),
+            202,
+            r#"{"id":42}"#,
+        );
+        for event in [
+            json!({"type":"completed","id":7,"result":"wrong-event"}),
+            json!({"type":"completed","id":42,"result":"fixture-event-content"}),
+        ] {
+            socket.send(Message::text(event.to_string())).unwrap();
+        }
+        json_exchange(
+            &http,
+            "POST /ack",
+            json!({"result":"fixture-event-content"}),
+            204,
+            "",
+        );
+        assert!(socket.read().unwrap().is_close());
+    });
+    let (_, report) = read_report(project.cli(&["execute", "widget-check"], None), 0);
+    assert!(report.contains("Scenario publish-and-consume: pass"));
+    assert!(report.contains("websocket: Receive"));
+    assert!(!report.contains("fixture-only-secret"));
+    assert!(!report.contains("fixture-event-content"));
+    server.join().unwrap();
+}
+
+fn json_exchange(
+    listener: &TcpListener,
+    request: &str,
+    expected: Value,
+    status: u16,
+    response: &str,
+) {
+    let mut stream = accept(listener, request);
+    let (_, body) = read_request(&mut stream, request);
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+    write!(
+        stream,
+        "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+        response.len()
+    )
+    .unwrap();
+}
+
+#[test]
+fn websocket_wait_fails_at_the_deadline_and_drops_the_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let project = Project::new(&listener);
+    let suite = json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
+    "scenarios":[{"id":"stream","steps":[
+        {"id":"open","connection":"events","websocket":{"action":"connect",
+            "url":format!("ws://{}/events",listener.local_addr().unwrap())}},
+        {"id":"wait","connection":"events","timeout_ms":400,
+            "websocket":{"action":"receive","text":"expected"}},
+        {"id":"next","method":"POST","path":"/next","status":204}
+    ]}]});
+    fs::create_dir_all(project.path(SUITE)).unwrap();
+    fs::write(
+        project.path(&format!("{SUITE}/suite.json")),
+        suite.to_string(),
+    )
+    .unwrap();
+    let peer = listener.try_clone().unwrap();
+    let server = thread::spawn(move || {
+        let mut socket = tungstenite::accept(accept(&peer, "WebSocket handshake")).unwrap();
+        socket
+            .send(tungstenite::Message::text("unrelated"))
+            .unwrap();
+        assert!(matches!(
+            socket.read(),
+            Err(tungstenite::Error::Protocol(
+                tungstenite::error::ProtocolError::ResetWithoutClosingHandshake
+            ))
+        ));
+    });
+    let (_, report) = read_report(project.cli(&["execute", "widget-check"], None), 1);
+    assert!(report.contains("Scenario stream: fail"));
+    assert!(report.contains("widget-check/stream/next (replay): not_run"));
+    server.join().unwrap();
+    unreachable_before_replay(listener);
+}

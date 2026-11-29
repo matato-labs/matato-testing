@@ -50,7 +50,30 @@ This example publishes a job, captures its ID, and polls for the result. Use end
 | `timeout_ms`, `poll` | Request timeout defaults to 5000 ms. Poll repeats only on assertion mismatch until its deadline. Use it only on operations safe to repeat. Transport errors do not retry. |
 | `precondition` | Report an assertion mismatch as blocked rather than failed. |
 
-The runner follows scenario and step order. An optional scenario-level `cleanup` request runs after the scenario; it requires any captures it references. The report shows the last poll exchange. Checked response bodies are limited to 1 MiB. The client verifies TLS and does not follow redirects or use a proxy. WebSockets are not supported.
+The runner follows scenario and step order. An optional scenario-level `cleanup` request runs after the scenario; it requires any captures it references. The report shows the last poll exchange. Checked response bodies are limited to 1 MiB. The client verifies TLS and does not follow redirects or use a proxy.
+
+## WebSocket steps
+
+Use the same V5 config. In the example above, insert `open` and `subscribe` before `publish`. Replace the HTTP `wait` step with `wait-event` and `close`. This checks the event for the captured job ID.
+
+```json
+[
+  {"id":"open","connection":"events","websocket":{"action":"connect","url":"ws://127.0.0.1:18765/events"}},
+  {"id":"subscribe","connection":"events","websocket":{"action":"send","message":{"json":{"subscribe":"jobs"}}}},
+  {"id":"wait-event","connection":"events","timeout_ms":5000,"websocket":{
+    "action":"receive","json":{"/type":"completed"},"json_captures":{"/id":"job"},
+    "capture":{"name":"result","pointer":"/result"}
+  }},
+  {"id":"close","connection":"events","websocket":{"action":"close"}}
+]
+```
+
+- `connect`: Use an absolute `ws://` or `wss://` URL. Set `headers` as name/value pairs when needed. `wss://` verifies TLS.
+- `send`: Use `message: {"text":"..."}`, `{"json":...}`, or `{"bytes":[...]}`.
+- `receive`: Wait for exact `text`, exact `bytes`, or JSON Pointer matches. `json_captures` compares to earlier HTTP or WebSocket captures. Without checks, receive the next text or binary message. Nonmatching messages are skipped until the deadline; no match fails the assertion.
+- `close`: Send a close frame. Open connections are dropped at scenario end, including on failure.
+
+Each step uses its own `timeout_ms` (default 5000). Incoming messages are limited to 1 MiB. WebSocket message contents are redacted from reports.
 
 ## V4 verification and legacy replay
 

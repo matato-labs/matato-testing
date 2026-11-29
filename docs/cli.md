@@ -1,6 +1,6 @@
 # MatatoTesting CLI
 
-New HTTP scenarios use one `suite.json`. The config describes the requests; an explicit `execute` runs them. Do not generate test code or scripts.
+New HTTP and WebSocket scenarios use one `suite.json`. The config describes the client steps; an explicit `execute` runs them. Do not generate test code or scripts.
 
 ## Set up
 

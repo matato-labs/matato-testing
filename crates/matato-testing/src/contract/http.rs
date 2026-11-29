@@ -8,6 +8,8 @@ use std::{
 use ureq::http::Method;
 use url::Url;
 
+pub mod socket;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HttpSuite {
@@ -31,8 +33,31 @@ struct Approval {
 #[serde(deny_unknown_fields)]
 pub struct HttpScenario {
     pub id: String,
-    pub steps: Vec<Step>,
+    pub steps: Vec<ScenarioStep>,
     pub cleanup: Option<Step>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum ScenarioStep {
+    Http(Box<Step>),
+    Socket(socket::SocketStep),
+}
+
+impl ScenarioStep {
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            Self::Http(step) => &step.id,
+            Self::Socket(step) => &step.id,
+        }
+    }
+
+    fn capture(&self) -> Option<&Capture> {
+        match self {
+            Self::Http(step) => step.capture.as_ref(),
+            Self::Socket(step) => step.capture(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -178,32 +203,28 @@ impl HttpScenario {
         }
         let mut ids = BTreeSet::new();
         let mut captures = BTreeSet::new();
-        for step in self.steps.iter_mut().chain(self.cleanup.iter_mut()) {
-            step.direct = direct;
-            if !direct && step.body == Some(Value::Null) {
-                step.body = None;
+        let mut sockets = BTreeSet::new();
+        for step in &mut self.steps {
+            match step {
+                ScenarioStep::Http(step) => step.validate_mode(direct, &captures),
+                ScenarioStep::Socket(step) if direct => step.validate(&mut sockets, &captures),
+                ScenarioStep::Socket(_) => Err("WebSocket steps require version 5".into()),
             }
-            unique(&mut ids, &step.id)?;
-            step.validate(&captures)
-                .map_err(|e| format!("step {}: {e}", step.id))?;
-            if let Some(capture) = &step.capture {
+            .map_err(|e| format!("step {}: {e}", step.id()))?;
+            unique(&mut ids, step.id())?;
+            if let Some(capture) = step.capture() {
                 unique(&mut captures, &capture.name)?;
             }
         }
-        if let Some(cleanup) = &self.cleanup
-            && (cleanup.precondition
-                || if direct {
-                    cleanup.poll.is_some()
-                } else {
-                    cleanup.method != Method::DELETE
-                        || !cleanup
-                            .segments()
-                            .any(|segment| variable(segment).is_some())
-                })
-        {
-            return Err("invalid cleanup request".into());
+        let Some(cleanup) = &mut self.cleanup else {
+            return Ok(());
+        };
+        unique(&mut ids, &cleanup.id)?;
+        cleanup.validate_mode(direct, &captures)?;
+        if let Some(capture) = &cleanup.capture {
+            unique(&mut captures, &capture.name)?;
         }
-        Ok(())
+        cleanup.validate_cleanup()
     }
 }
 
@@ -213,6 +234,26 @@ impl Step {
             .trim_start_matches('/')
             .split('/')
             .filter(|segment| !segment.is_empty())
+    }
+
+    fn validate_mode(&mut self, direct: bool, captures: &BTreeSet<&str>) -> Result<(), String> {
+        self.direct = direct;
+        if !direct && self.body == Some(Value::Null) {
+            self.body = None;
+        }
+        self.validate(captures)
+    }
+
+    fn validate_cleanup(&self) -> Result<(), String> {
+        let invalid = if self.direct {
+            self.poll.is_some()
+        } else {
+            self.method != Method::DELETE || !self.segments().any(|part| variable(part).is_some())
+        };
+        if invalid || self.precondition {
+            return Err("invalid cleanup request".into());
+        }
+        Ok(())
     }
 
     fn validate(&self, captures: &BTreeSet<&str>) -> Result<(), String> {

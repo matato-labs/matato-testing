@@ -1,7 +1,7 @@
 use crate::{
     contract::{
         Cleanup, ScenarioResult, Status, VERSION,
-        http::{self, HttpScenario, HttpSuite, Step},
+        http::{self, HttpScenario, HttpSuite, ScenarioStep, Step},
     },
     evidence::{
         Diagnostic, Evidence, HttpRequest, HttpResponse, Phase, SafeHeaders, SafeLabel,
@@ -21,6 +21,8 @@ use ureq::{
     http::{HeaderMap, Request, header},
 };
 use url::Url;
+
+mod socket;
 
 const BODY_LIMIT: u64 = 1024 * 1024;
 
@@ -243,24 +245,27 @@ fn run_scenario<'a>(
     mut evidence: Option<&mut Evidence>,
 ) -> Outcome<'a> {
     let mut captured = Captures::new();
+    let mut sockets = socket::Sessions::default();
     let mut outcome = Outcome {
         not_run: evidence.is_some() && runtime::is_cancelled(),
         ..Outcome::default()
     };
     let mut lost_id = None;
     for step in &scenario.steps {
-        let phase = if step.precondition {
+        let id = step.id();
+        let precondition = matches!(step, ScenarioStep::Http(step) if step.precondition);
+        let phase = if precondition {
             Phase::Setup
         } else {
             Phase::Replay
         };
-        let key = StepKey::new(suite_id, &scenario.id, &step.id);
+        let key = StepKey::new(suite_id, &scenario.id, id);
         if evidence.is_some()
             && (outcome.replay.is_some() || outcome.not_run || runtime::is_cancelled())
         {
             if outcome.replay.is_none() && !outcome.not_run {
                 outcome.replay = Some((
-                    &step.id,
+                    id,
                     Issue::blocked(Diagnostic::Cancelled, "run cancelled"),
                     StepStatus::Blocked,
                 ));
@@ -269,26 +274,15 @@ fn run_scenario<'a>(
             continue;
         }
         let started = Instant::now();
-        let mut observation = Observation::default();
-        let result = if runtime::is_cancelled() {
-            Err(Issue::blocked(Diagnostic::Cancelled, "run cancelled"))
-        } else {
-            execute(step, target, &mut captured, &mut observation)
-        };
-        if let Some(capture) = &step.capture
-            && !step.direct
-            && observation.attempted
-            && !captured.contains_key(&capture.name)
-        {
-            lost_id = Some(step.id.as_str());
-        }
-        let status = classify(step, &result);
+        let (result, payload) =
+            replay_step(step, target, &mut captured, &mut sockets, &mut lost_id);
+        let status = classify(precondition, &result);
         record(
             &mut evidence,
-            step_evidence(key, phase, started, status, (&result, observation)),
+            step_evidence(key, phase, started, status, (&result, payload)),
         );
         if let Err(issue) = result {
-            outcome.replay = Some((&step.id, issue, status));
+            outcome.replay = Some((id, issue, status));
             if evidence.is_none() {
                 break;
             }
@@ -301,6 +295,44 @@ fn run_scenario<'a>(
     outcome
 }
 
+fn replay_step<'a>(
+    step: &'a ScenarioStep,
+    target: &Url,
+    captured: &mut Captures,
+    sockets: &mut socket::Sessions<'a>,
+    lost_id: &mut Option<&'a str>,
+) -> (Result<(), Issue>, StepPayload) {
+    if runtime::is_cancelled() {
+        return (
+            Err(Issue::blocked(Diagnostic::Cancelled, "run cancelled")),
+            StepPayload::None(crate::evidence::MissingReason::NotAttempted),
+        );
+    }
+    let step = match step {
+        ScenarioStep::Http(step) => step,
+        ScenarioStep::Socket(step) => return sockets.run(step, captured),
+    };
+    let mut observation = Observation::default();
+    let result = execute(step, target, captured, &mut observation);
+    if let Some(capture) = &step.capture
+        && !step.direct
+        && observation.attempted
+        && !captured.contains_key(&capture.name)
+    {
+        *lost_id = Some(&step.id);
+    }
+    (result, observation.payload())
+}
+
+impl Observation {
+    fn payload(self) -> StepPayload {
+        StepPayload::Http {
+            request: self.request,
+            response: self.response,
+        }
+    }
+}
+
 fn note_lost_capture<'a>(outcome: &mut Outcome<'a>, lost_id: Option<&'a str>) {
     if let Some(step) = lost_id {
         let issue = Issue::blocked(Diagnostic::CleanupFailed, "created resource ID unavailable");
@@ -311,10 +343,10 @@ fn note_lost_capture<'a>(outcome: &mut Outcome<'a>, lost_id: Option<&'a str>) {
     }
 }
 
-fn classify(step: &Step, result: &Result<(), Issue>) -> StepStatus {
+fn classify(precondition: bool, result: &Result<(), Issue>) -> StepStatus {
     match result {
         Ok(()) => StepStatus::Pass,
-        Err(issue) if !step.precondition && issue.compared.is_some() => StepStatus::Fail,
+        Err(issue) if !precondition && issue.compared.is_some() => StepStatus::Fail,
         Err(_) => StepStatus::Blocked,
     }
 }
@@ -345,7 +377,13 @@ fn cleanup<'a>(
     };
     record(
         evidence,
-        step_evidence(key, Phase::Cleanup, started, status, (&result, observation)),
+        step_evidence(
+            key,
+            Phase::Cleanup,
+            started,
+            status,
+            (&result, observation.payload()),
+        ),
     );
     Some(result.map_err(|issue| (step.id.as_str(), issue)))
 }
@@ -361,7 +399,7 @@ fn step_evidence(
     phase: Phase,
     started: Instant,
     status: StepStatus,
-    (result, observation): (&Result<(), Issue>, Observation),
+    (result, payload): (&Result<(), Issue>, StepPayload),
 ) -> StepEvidence {
     let (expected, actual) = result
         .as_ref()
@@ -378,10 +416,7 @@ fn step_evidence(
             .map(|issue| SafeValue::Diagnostic(issue.diagnostic)),
         expected,
         actual,
-        payload: StepPayload::Http {
-            request: observation.request,
-            response: observation.response,
-        },
+        payload,
     }
 }
 

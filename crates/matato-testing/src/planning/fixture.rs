@@ -3,7 +3,7 @@
 use super::{PlanResult, read_bounded};
 use crate::contract::{
     Binding, CoveredFile, Resolved,
-    http::{HttpScenario, Step, literal_path},
+    http::{HttpScenario, ScenarioStep, Step, literal_path},
 };
 use serde::Deserialize;
 use std::{
@@ -203,6 +203,9 @@ impl HttpPolicy {
     fn check_scenario(&self, scenario: &HttpScenario) -> PlanResult<()> {
         let mut post = None;
         for step in &scenario.steps {
+            let ScenarioStep::Http(step) = step else {
+                return Err("operator fixture policy supports only HTTP requests");
+            };
             match step.method {
                 Method::GET if self.get.contains(&step.path) && step.body.is_none() => (),
                 Method::POST if post.is_none() && step.body.is_none() => post = Some(step),

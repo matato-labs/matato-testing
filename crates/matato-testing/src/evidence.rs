@@ -250,6 +250,14 @@ pub enum BrowserAction {
     AssertUrl,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum WebSocketAction {
+    Connect,
+    Send,
+    Receive,
+    Close,
+}
+
 #[derive(Clone, Debug)]
 pub enum StepPayload {
     None(MissingReason),
@@ -258,6 +266,10 @@ pub enum StepPayload {
         response: Option<HttpResponse>,
     },
     Command(CommandEvidence),
+    WebSocket {
+        action: WebSocketAction,
+        message: Option<SafeValue>,
+    },
     Browser {
         action: BrowserAction,
         screenshot: Artifact,

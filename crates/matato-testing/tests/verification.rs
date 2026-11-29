@@ -20,6 +20,8 @@ mod command;
 #[cfg(feature = "browser")]
 #[path = "verification/native_browser.rs"]
 mod native_browser;
+#[path = "verification/socket.rs"]
+mod socket;
 
 struct Project {
     dir: tempfile::TempDir,
@@ -414,6 +416,18 @@ fn blocks_out_of_scope_or_unowned_writes_before_any_fixture_io() {
     assert_eq!(
         project
             .cli(&["plan", "--draft-stdin"], Some(&query))
+            .status
+            .code(),
+        Some(3)
+    );
+    let mut socket = draft.clone();
+    change_manifest(&mut socket, |m| {
+        m["recipe"]["scenarios"][0]["steps"][0] = json!({"id":"connect","connection":"events",
+            "websocket":{"action":"connect","url":format!("ws://{}/events",listener.local_addr().unwrap())}});
+    });
+    assert_eq!(
+        project
+            .cli(&["plan", "--draft-stdin"], Some(&socket))
             .status
             .code(),
         Some(3)
