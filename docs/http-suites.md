@@ -1,76 +1,45 @@
-# Run a JSON HTTP suite against a URL
+# HTTP suites
 
-Start a disposable test instance yourself and supply its HTTP or HTTPS URL.
-Include the port in the URL when needed. The CLI does not build, start, or stop
-the app. Do not use this mode on production or shared data.
-
-```sh
-matato-testing execute catalog-check --url http://127.0.0.1:18765
-```
-
-For new suites, draft a `version: 4` manifest with `id`, `kind: "http"`, and
-`recipe` containing the V2 object below with the same ID. Follow the
-[stage and verify flow](cli.md#draft-and-verify). Staged verification supports
-only the [operator fixture policy subset](cli.md#operator-fixture-policy) of
-this recipe format. The CLI publishes `suite.json` and `verification.json` after
-full verification. Replay requires the exact saved binding. Existing approved
-V3 suites still require their intact approval sidecar and exact normalized
-base URL, including its base path. No command or browser tooling is needed.
-
-Existing top-level V2 manifests still replay via `execute`. They do not
-require a sidecar, but if one exists it must validate. Do not use the legacy
-shape to author a new saved suite. The example is a V2 recipe object for a
-read-only check against a disposable synthetic catalog:
+1. Use a disposable HTTP fixture on numeric loopback with an explicit nondefault port.
+2. Write one `suite.json` with `version: 4`, `kind: "http"`, and a V2 `recipe` with the same ID. No test code or runtime profile is needed.
+3. [Stage and verify](cli.md#draft-and-verify) with an [operator policy](cli.md#operator-fixture-policy). Then replay with the exact saved URL: `matato-testing execute catalog-check --url http://127.0.0.1:18765`.
 
 ```json
 {
-  "version": 2,
+  "version": 4,
   "id": "catalog-check",
-  "scenarios": [
-    {
+  "kind": "http",
+  "recipe": {
+    "version": 2,
+    "id": "catalog-check",
+    "scenarios": [{
       "id": "catalog.empty",
-      "steps": [
-        {
-          "id": "list-items",
-          "method": "GET",
-          "path": "/catalog",
-          "status": 200,
-          "json": { "/items": [] }
-        }
-      ]
-    }
-  ]
+      "steps": [{
+        "id": "list-items",
+        "method": "GET",
+        "path": "/catalog",
+        "status": 200,
+        "json": {"/items": []}
+      }]
+    }]
+  }
 }
 ```
 
-Scenarios and their steps run in file order. Each step needs a unique ID
-within its scenario, a method (`GET`, `POST`, `PUT`, `PATCH`, or `DELETE`),
-a path appended to the URL's base path, and the expected `status`. Paths use
-slash-separated URI-unreserved segments. Do not include a query or fragment.
-The target URL must not contain credentials, a query, or a fragment. The
-client does not follow redirects or use the environment's proxy. This mode
-supports no authentication or custom headers.
+## Step options
 
-- `body` sends a JSON request body. `text` checks the entire response body.
-  Instead of `text`, use `json` to compare selected response values by exact
-  equality. Each key is a JSON Pointer. The empty pointer selects the entire
-  response. A missing field does not match `null`.
-- Set `precondition: true` on a read-only `GET` step to report an unmet
-  prerequisite as `blocked` rather than `fail`. Put these checks before writes.
-- A successful `POST` can use `"capture": {"name": "bot", "pointer": "/agent/id"}`.
-  Later paths can use `/api/ui/agents/{bot}`. The ID must be an unsigned integer
-  or a safe URI path segment. Captures do not carry over between scenarios.
-- A scenario can add one `cleanup` step. It must use `DELETE` and a captured
-  ID. The CLI attempts it after the scenario, including after an assertion
-  fails, if it has the ID. If creation does not return a usable ID, inspect the
-  disposable instance before replaying. The CLI cannot safely guess which
-  resource to delete.
-- `timeout_ms` defaults to 5000 per request (range 1–300000). Checked response
-  bodies are limited to 1 MiB. The runner does not retry failed steps.
-- Legacy V2 can retain optional inline `approval` with `revision`, `reference`,
-  and `plan`. Inline metadata is not a substitute for a V3 approval or V4 verification sidecar.
+| Field | Use |
+| --- | --- |
+| `id`, `method`, `path`, `status` | Required. Step IDs are unique within a scenario. Use literal paths with URI-unreserved segments, no query or fragment. |
+| `text` or `json` | Assert full response text or exact JSON Pointer values. The empty pointer selects the whole response. Missing values do not match `null`. |
+| `precondition` | Set to `true` on a read-only GET before writes. A failed precondition blocks the scenario. |
+| `capture` | On POST, capture the created ID with `{"name":"item","pointer":"/id"}`. Use `{item}` in later paths in the same scenario. IDs must be unsigned integers or safe path segments. |
+| `timeout_ms` | 1–300000 per request; default 5000. |
 
-`execute` requires the consuming Git root and preflights before any network
-request. It verifies TLS for HTTPS. Read the fresh redacted run report under
-`.matato-testing/results/runs/<run-id>/report.md`, not a legacy `latest.json`.
-See [execute and report outcomes](cli.md#execute).
+V4 allows bodyless GET and one bodyless POST per scenario. Pair POST with a scenario-level `cleanup` DELETE of the captured ID; expect `204`. The CLI attempts cleanup after failure if it has the ID. If the ID is missing after a possible write, inspect the disposable fixture. Do not guess the cleanup target.
+
+The CLI runs scenarios and steps in order. Checked response bodies are limited to 1 MiB. It does not use authentication, custom headers, redirects, proxies, or retries.
+
+## Replay legacy suites
+
+V2 and previously approved V3 still replay. Their recipe also accepts PUT, PATCH, DELETE, and JSON request `body`. Paths append to the supplied HTTP or HTTPS base URL. V3 requires its original approval and exact saved binding. V2 inline approval is optional. Use V4 for new drafts.
