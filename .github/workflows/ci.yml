@@ -1,0 +1,78 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  matis:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+      - uses: useblacksmith/checkout@v1
+        with:
+          persist-credentials: false
+      - name: Install Matis release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          gh release download v0.1.16 --repo matato-labs/matis \
+            --pattern 'matis-0.1.16-ubuntu.deb'
+          echo '47ec6865da46090cd143787431a44eeb82ca24cb0081c5aa52776043019b4e61  matis-0.1.16-ubuntu.deb' | sha256sum --check
+          dpkg-deb --extract matis-0.1.16-ubuntu.deb matis
+          echo "$RUNNER_TEMP/matis/usr/bin" >> "$GITHUB_PATH"
+      - name: Check Matis findings
+        shell: bash
+        run: |
+          matis check --folder . --format json | tee "$RUNNER_TEMP/matis-report.json"
+          jq --exit-status '.findings == []' "$RUNNER_TEMP/matis-report.json"
+
+  checks:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+      - uses: useblacksmith/checkout@v1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo fetch --locked
+      - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+      - run: cargo check --workspace --all-targets --features browser --locked --offline
+
+  test:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+      - uses: useblacksmith/checkout@v1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Fetch dependencies for the workspace and HTTP pilot
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path examples/pilot/Cargo.toml
+      - run: cargo test --workspace --locked --offline
+
+  ci:
+    if: always()
+    needs: [matis, checks, test]
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+      - name: Require all checks to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: jq --exit-status 'all(.[]; .result == "success")' <<< "$RESULTS"
