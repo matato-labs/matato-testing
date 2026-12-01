@@ -64,19 +64,3 @@ pub enum Cleanup {
     Passed,
     Failed,
 }
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunReport {
-    pub version: u32,
-    pub suite_id: String,
-    pub profile_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_url: Option<String>,
-    pub start_revision: Revision,
-    pub end_revision: Revision,
-    pub status: Status,
-    pub runtime_error: Option<String>,
-    pub cleanup: Cleanup,
-    pub scenarios: Vec<ScenarioResult>,
-}

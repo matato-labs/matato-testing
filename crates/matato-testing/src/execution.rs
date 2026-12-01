@@ -347,22 +347,18 @@ fn safe_diagnostic(error: &'static str) -> Diagnostic {
         "ambiguous scenario ID" => Diagnostic::AmbiguousSelector,
         "unknown suite or scenario ID" => Diagnostic::UnknownSelector,
         "cannot install cancellation handler" => Diagnostic::SupervisionFailed,
-        "missing or unsafe approval sidecar" => Diagnostic::ApprovalRequired,
         "missing or unsafe verification sidecar" => Diagnostic::VerificationRequired,
         _ if error.contains("verification") || error.contains("verified revision") => {
             Diagnostic::InvalidVerification
         }
         "unused binding option for selected suite"
-        | "supplied binding does not match the approved binding"
+        | "supplied binding does not match the verified binding"
         | "unknown profile"
         | "invalid HTTP base URL"
         | "invalid browser origin"
         | "invalid browser fixture ID"
         | "browser binding does not match fixture manifest" => Diagnostic::BindingMismatch,
         _ if error.contains("requires --") => Diagnostic::MissingBinding,
-        _ if error.contains("approval") || error.contains("approved revision") => {
-            Diagnostic::InvalidApproval
-        }
         _ => Diagnostic::InvalidManifest,
     }
 }
@@ -511,11 +507,9 @@ fn not_run(id: &str) -> SafeScenarioResult {
 }
 
 fn run_command(suite: &LoadedSuite, run_id: &str, evidence: &mut Evidence) -> SuiteOutcome {
-    let target = match &suite.profile {
-        RuntimeProfile::External { target, .. } | RuntimeProfile::Managed { target, .. } => target,
-    };
+    let RuntimeProfile::Managed { target, .. } = &suite.profile;
     let id = &suite.suite.id;
-    let mut runtime = Runtime::new(&suite.profile, run_id).with_empty_environment(suite.verified);
+    let mut runtime = Runtime::new(&suite.profile, run_id);
     let preparation = runtime.prepare_with_evidence(id, evidence).err();
     let scenarios = suite
         .suite
@@ -529,7 +523,7 @@ fn run_command(suite: &LoadedSuite, run_id: &str, evidence: &mut Evidence) -> Su
                 ));
                 return not_run(&scenario.id);
             }
-            replay::observe(id, scenario, (target, run_id, suite.verified), evidence)
+            replay::run_with_evidence(id, scenario, target, run_id, evidence)
         })
         .collect();
     let required = runtime.cleanup_required();

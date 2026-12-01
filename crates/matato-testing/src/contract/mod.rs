@@ -19,8 +19,8 @@ pub(crate) use load::{
     Binding, Inputs, Kind, normalized, preflight, saved_identity, validate_candidate,
     verified_candidate,
 };
-pub use load::{Bindings, Resolved, load};
-pub use result::{Cleanup, Revision, RunReport, ScenarioResult, Status};
+pub use load::{Bindings, Resolved};
+pub use result::{Cleanup, Revision, ScenarioResult, Status};
 
 pub use version::VERSION;
 pub const MAX_TIMEOUT_MS: u64 = 300_000;
@@ -47,10 +47,6 @@ pub enum RuntimeProfile {
         start: CommandSpec,
         readiness: CommandSpec,
         stop: CommandSpec,
-    },
-    External {
-        target: String,
-        readiness: CommandSpec,
     },
 }
 
@@ -85,7 +81,6 @@ pub struct LoadedSuite {
     pub profile_id: String,
     pub profile: RuntimeProfile,
     pub suite: Suite,
-    pub(crate) verified: bool,
 }
 
 const SUITES: &str = ".matato-testing/suites";
@@ -104,7 +99,7 @@ pub(crate) fn nonce() -> Result<String, &'static str> {
 
 pub(crate) fn git_root(root: &Path) -> Result<PathBuf, &'static str> {
     let error = "expected a Git worktree root with HEAD";
-    let root = load::project_root(root).map_err(|_| error)?;
+    let root = root.canonicalize().map_err(|_| error)?;
     let probe = git(
         &root,
         &["rev-parse", "--is-inside-work-tree", "--show-prefix"],
@@ -152,8 +147,6 @@ pub(crate) struct Identity {
     pub kind: Kind,
     pub scenarios: Vec<String>,
     pub(crate) direct_http: bool,
-    pub(super) approved: bool,
-    pub(super) verified: bool,
 }
 
 pub(crate) fn identity(bytes: &[u8], id: &str) -> Result<Identity, &'static str> {
@@ -168,8 +161,6 @@ pub(crate) fn identity(bytes: &[u8], id: &str) -> Result<Identity, &'static str>
         kind,
         scenarios,
         direct_http: version == 5,
-        approved: matches!(version, 3 | 4),
-        verified: version == 4,
     })
 }
 
@@ -182,10 +173,9 @@ fn manifest_parts(
         return Err("manifest ID does not match directory");
     }
     let (kind, scenarios) = match (h.version, h.kind, h.recipe, h.scenarios) {
-        (1, None, None, Some(s)) => (Kind::Command, s),
-        (2, None, None, Some(s)) | (5, Some(Kind::Http), None, Some(s)) => (Kind::Http, s),
-        (3 | 4, Some(Kind::Browser), None, Some(s)) => (Kind::Browser, s),
-        (3 | 4, Some(kind @ (Kind::Command | Kind::Http)), Some(r), None) => {
+        (5, Some(Kind::Http), None, Some(s)) => (Kind::Http, s),
+        (4, Some(Kind::Browser), None, Some(s)) => (Kind::Browser, s),
+        (4, Some(kind @ (Kind::Command | Kind::Http)), Some(r), None) => {
             if r.id != id || r.version != if kind == Kind::Command { 1 } else { 2 } {
                 return Err("unsupported suite recipe");
             }
@@ -327,10 +317,10 @@ pub(crate) fn covered_files(
     id: &str,
     files: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, CoveredFile>, &'static str> {
-    let approval = format!("{}/approval.json", suite_dir(id));
+    let receipt = format!("{}/verification.json", suite_dir(id));
     let mut covered = BTreeMap::new();
     for name in files {
-        if !normalized(name) || name == &approval {
+        if !normalized(name) || name == &receipt {
             return Err("invalid covered file path");
         }
         let path = inputs

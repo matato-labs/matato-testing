@@ -271,7 +271,6 @@ fn publishes_exact_full_pass_and_replays_without_policy_or_planner() {
             .to_str()
             .unwrap()
     );
-    assert!(!project.path(&format!("{SUITE}/approval.json")).exists());
     read_report(execute("http://127.0.0.1:1/"), 2);
     let (collision, _) = project.verify(&second, 3);
     assert_ne!(collision, path);
@@ -288,6 +287,47 @@ fn publishes_exact_full_pass_and_replays_without_policy_or_planner() {
     fs::remove_file(sidecar_path).unwrap();
     let (_, report) = read_report(execute(&project.url), 2);
     assert!(report.contains("verification evidence required"));
+}
+
+#[test]
+fn retired_manifests_do_not_reach_replay_or_stage() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let project = Project::new(&listener);
+    let path = project.path(&format!("{SUITE}/suite.json"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut draft = project.draft();
+    change_manifest(&mut draft, |manifest| manifest["version"] = json!(3));
+    let old = draft["files"]["suite.json"]["content"].as_str().unwrap();
+    let old_recipe = serde_json::from_str::<Value>(old).unwrap()["recipe"].to_string();
+    let old_command = r#"{"version":1,"id":"widget-check","scenarios":[{"id":"check",
+        "replay":{"program":"fixture/check","args":[],"cwd":".","timeout_ms":1000}}]}"#;
+    let old_browser = json!({"version":3,"id":"widget-check","kind":"browser",
+    "origin":project.url,"fixture":"shop","fixture_check_path":"/state","scenarios":[
+        {"id":"home","steps":[{"id":"open","action":"navigate","path":"/"}]}
+    ]})
+    .to_string();
+    for (manifest, binding) in [
+        (old, vec!["--url", &project.url]),
+        (&old_recipe, vec!["--url", &project.url]),
+        (old_command, vec!["--profile", "managed"]),
+        (
+            &old_browser,
+            vec!["--url", &project.url, "--fixture", "shop"],
+        ),
+    ] {
+        fs::write(&path, manifest).unwrap();
+        let mut args = vec!["execute", "widget-check"];
+        args.extend(binding);
+        let (_, report) = read_report(project.cli(&args, None), 2);
+        assert!(
+            report.contains("invalid or unsupported suite manifest"),
+            "{report}"
+        );
+    }
+    let output = project.cli(&["plan", "--draft-stdin"], Some(&draft));
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 
 #[test]
@@ -432,10 +472,6 @@ fn blocks_out_of_scope_or_unowned_writes_before_any_fixture_io() {
             .code(),
         Some(3)
     );
-    let mut v3 = draft.clone();
-    change_manifest(&mut v3, |m| m["version"] = json!(3));
-    let (_, report) = project.verify(&project.stage(&v3), 2);
-    assert!(report.contains("supported version-4 manifest"));
     let mut executable = draft;
     executable["files"]["not-run"] = json!({"content":"must not run", "executable":true});
     let (_, report) = project.verify(&project.stage(&executable), 2);

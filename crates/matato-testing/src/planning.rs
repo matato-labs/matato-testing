@@ -201,7 +201,7 @@ fn write_staged(root: &Path, dir: &Path, draft: Draft, retry: Option<String>) ->
         }
     }
     for (path, file) in draft.files {
-        if !normalized(&path) || matches!(path.as_str(), "approval.json" | "verification.json") {
+        if !normalized(&path) || path == "verification.json" {
             return Err("invalid candidate file path");
         }
         let mut parts = path.split('/').peekable();
@@ -289,9 +289,9 @@ fn draft_material(
     let covered = covered_files(inputs, id, &approval.files)?;
     if approval.binding.kind() == Kind::Command {
         let name = format!("{}/plan.md", suite_dir(id));
-        if !covered
+        if covered
             .get(&name)
-            .is_some_and(|file| file.bytes == approval.plan.as_bytes())
+            .is_none_or(|file| file.bytes != approval.plan.as_bytes())
         {
             return Err("command plan.md must match the reviewed plan");
         }

@@ -65,10 +65,10 @@ impl CommandPolicy {
                 }
             } else {
                 references += 1;
-                if !self
+                if self
                     .files
                     .get(name)
-                    .is_some_and(|digest| *digest == sha256(&file.bytes))
+                    .is_none_or(|digest| *digest != sha256(&file.bytes))
                 {
                     return Err("command input is not pinned by operator policy");
                 }
@@ -86,19 +86,13 @@ impl CommandPolicy {
             start,
             readiness,
             stop,
-        } = &suite.profile
-        else {
-            return Err("command verification requires managed cleanup");
-        };
+        } = &suite.profile;
         let RuntimeProfile::Managed {
             target: fixed,
             start: a,
             readiness: b,
             stop: c,
-        } = approved
-        else {
-            return Err("operator pinned profile must be managed");
-        };
+        } = approved;
         if target != &self.target
             || target != fixed
             || ![a, b, c]

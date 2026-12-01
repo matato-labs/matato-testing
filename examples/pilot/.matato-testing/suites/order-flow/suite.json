@@ -1,29 +1,87 @@
 {
-  "version": 1,
+  "version": 5,
+  "kind": "http",
   "id": "order-flow",
+  "base_url": "http://127.0.0.1:18765",
   "scenarios": [
     {
       "id": "order.accepted",
-      "replay": {
-        "program": "bin/pilot",
-        "args": [
-          "replay",
-          "order.accepted"
-        ],
-        "cwd": ".",
-        "timeout_ms": 8000
+      "description": "Accept checkout and store the order.",
+      "steps": [
+        {
+          "id": "new-cart",
+          "description": "Create a cart for this scenario.",
+          "method": "POST",
+          "path": "/carts",
+          "status": 201,
+          "capture": {
+            "name": "cart",
+            "pointer": ""
+          }
+        },
+        {
+          "id": "checkout",
+          "description": "Check the checkout response.",
+          "method": "POST",
+          "path": "/carts/{cart}/checkout/approve",
+          "status": 201,
+          "text": "order-accepted"
+        },
+        {
+          "id": "read-cart",
+          "description": "Check the stored cart state.",
+          "method": "GET",
+          "path": "/carts/{cart}",
+          "status": 200,
+          "text": "order-accepted"
+        }
+      ],
+      "cleanup": {
+        "id": "delete-cart",
+        "description": "Remove the cart owned by this scenario.",
+        "method": "DELETE",
+        "path": "/carts/{cart}",
+        "status": 204
       }
     },
     {
       "id": "order.payment-declined",
-      "replay": {
-        "program": "bin/pilot",
-        "args": [
-          "replay",
-          "order.payment-declined"
-        ],
-        "cwd": ".",
-        "timeout_ms": 8000
+      "description": "Reject a declined payment and keep the cart open.",
+      "steps": [
+        {
+          "id": "new-cart",
+          "description": "Create a cart for this scenario.",
+          "method": "POST",
+          "path": "/carts",
+          "status": 201,
+          "capture": {
+            "name": "cart",
+            "pointer": ""
+          }
+        },
+        {
+          "id": "checkout",
+          "description": "Check the checkout response.",
+          "method": "POST",
+          "path": "/carts/{cart}/checkout/decline",
+          "status": 422,
+          "text": "payment-declined"
+        },
+        {
+          "id": "read-cart",
+          "description": "Check the stored cart state.",
+          "method": "GET",
+          "path": "/carts/{cart}",
+          "status": 200,
+          "text": "cart-open"
+        }
+      ],
+      "cleanup": {
+        "id": "delete-cart",
+        "description": "Remove the cart owned by this scenario.",
+        "method": "DELETE",
+        "path": "/carts/{cart}",
+        "status": 204
       }
     }
   ]

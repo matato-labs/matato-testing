@@ -1,4 +1,4 @@
-use super::{CANCELLED, CommandOutput, CommandSpec, MAX_STDOUT_BYTES, ProcessPolicy, is_cancelled};
+use super::{CANCELLED, CommandOutput, CommandSpec, MAX_STDOUT_BYTES, is_cancelled};
 use crate::contract::MAX_TIMEOUT_MS;
 use crate::evidence::{CommandEvidence, SafeValue, StdinMode};
 use std::{
@@ -39,7 +39,7 @@ pub(super) fn execute(
     spec: &CommandSpec,
     target: &str,
     run_id: &str,
-    policy: ProcessPolicy,
+    cancellable: bool,
     observation: Option<&mut Option<CommandEvidence>>,
 ) -> Result<CommandOutput, String> {
     if !spec.program.is_absolute() || !spec.cwd.is_absolute() {
@@ -48,20 +48,13 @@ pub(super) fn execute(
     if !(1..=MAX_TIMEOUT_MS).contains(&spec.timeout_ms) {
         return Err(format!("timeout_ms must be in 1..={MAX_TIMEOUT_MS}"));
     }
-    let ProcessPolicy {
-        cancellable,
-        clear_env,
-    } = policy;
     if cancellable && is_cancelled() {
         return Err("command cancelled".into());
     }
 
     let deadline = Deadline::new(spec.timeout_ms);
-    let mut command = Command::new(&spec.program);
-    if clear_env {
-        command.env_clear();
-    }
-    let mut child = command
+    let mut child = Command::new(&spec.program)
+        .env_clear()
         .args(&spec.args)
         .current_dir(&spec.cwd)
         .env("MATATO_TARGET", target)

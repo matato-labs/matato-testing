@@ -1,10 +1,7 @@
-use super::{MAX_TIMEOUT_MS, load, validate_id};
+use super::{MAX_TIMEOUT_MS, validate_id};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
-};
+use std::collections::{BTreeMap, BTreeSet};
 use ureq::http::Method;
 use url::Url;
 
@@ -18,15 +15,6 @@ pub struct HttpSuite {
     kind: Option<String>,
     base_url: Option<String>,
     pub scenarios: Vec<HttpScenario>,
-    approval: Option<Approval>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Approval {
-    revision: u32,
-    reference: String,
-    plan: String,
 }
 
 #[derive(Deserialize)]
@@ -111,31 +99,6 @@ pub struct Capture {
     pub pointer: String,
 }
 
-pub fn load_suite(
-    root: &Path,
-    id: &str,
-    target: &str,
-) -> Result<(PathBuf, HttpSuite, Url), String> {
-    validate_id(id)?;
-    let url = base_url(target)?;
-    let root = load::project_root(root)?;
-    if load::requires_saved_loader(&root, id)? {
-        return match load::preflight(
-            &root,
-            id,
-            &super::Bindings {
-                url: Some(target.into()),
-                ..Default::default()
-            },
-        )? {
-            super::Resolved::Http(suite, url) => Ok((root, suite, url)),
-            _ => Err("expected an HTTP suite".into()),
-        };
-    }
-    let suite: HttpSuite = load::json(&root, &format!(".matato-testing/suites/{id}/suite.json"))?;
-    Ok((root, validate_suite(suite, id)?, url))
-}
-
 pub(super) fn base_url(target: &str) -> Result<Url, String> {
     let url = Url::parse(target).map_err(|_| "target must be an absolute HTTP(S) URL")?;
     if !matches!(url.scheme(), "http" | "https")
@@ -154,13 +117,10 @@ pub(super) fn base_url(target: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-pub(super) fn direct_suite(
-    bytes: &[u8],
-    id: &str,
+pub(super) fn resolve_direct(
+    suite: HttpSuite,
     override_url: Option<&str>,
 ) -> Result<super::Resolved, &'static str> {
-    let suite = serde_json::from_slice(bytes).map_err(|_| "invalid direct HTTP manifest")?;
-    let suite = validate_suite(suite, id).map_err(|_| "invalid HTTP scenario or step")?;
     let url = base_url(
         override_url
             .or(suite.base_url.as_deref())
@@ -170,25 +130,22 @@ pub(super) fn direct_suite(
     Ok(super::Resolved::Http(suite, url))
 }
 
-pub(super) fn validate_suite(mut suite: HttpSuite, id: &str) -> Result<HttpSuite, String> {
-    let direct = suite.version == 5;
+pub(super) fn validate_suite(
+    mut suite: HttpSuite,
+    id: &str,
+    verified: bool,
+) -> Result<HttpSuite, String> {
+    let direct = !verified;
     if suite.id != id || suite.scenarios.is_empty() {
         return Err("HTTP suite must have a matching ID and at least one scenario".into());
     }
     if direct {
-        if suite.kind.as_deref() != Some("http") || suite.approval.is_some() {
-            return Err("direct HTTP suites require kind http and no approval".into());
+        if suite.version != 5 || suite.kind.as_deref() != Some("http") {
+            return Err("invalid direct HTTP manifest".into());
         }
         base_url(suite.base_url.as_deref().ok_or("missing base_url")?)?;
     } else if suite.version != 2 || suite.kind.is_some() || suite.base_url.is_some() {
-        return Err("invalid legacy HTTP suite".into());
-    }
-    if let Some(approval) = &suite.approval
-        && (approval.revision == 0
-            || approval.reference.trim().is_empty()
-            || approval.plan.trim().is_empty())
-    {
-        return Err("approval requires a positive revision, reference, and plan".into());
+        return Err("invalid verified HTTP recipe".into());
     }
     let mut ids = BTreeSet::new();
     for scenario in &mut suite.scenarios {
@@ -212,7 +169,7 @@ impl HttpScenario {
             match step {
                 ScenarioStep::Http(step) => step.validate_mode(direct, &captures),
                 ScenarioStep::Socket(step) if direct => step.validate(&mut sockets, &captures),
-                ScenarioStep::Socket(_) => Err("WebSocket steps require version 5".into()),
+                ScenarioStep::Socket(_) => Err("WebSocket steps require a direct suite".into()),
             }
             .map_err(|e| format!("step {}: {e}", step.id()))?;
             unique(&mut ids, step.id())?;
@@ -242,9 +199,6 @@ impl Step {
 
     fn validate_mode(&mut self, direct: bool, captures: &BTreeSet<&str>) -> Result<(), String> {
         self.direct = direct;
-        if !direct && self.body == Some(Value::Null) {
-            self.body = None;
-        }
         self.validate(captures)
     }
 
@@ -264,8 +218,8 @@ impl Step {
         self.validate_target(captures)?;
         if self.direct {
             self.validate_options(captures)?;
-        } else if !self.legacy_options() {
-            return Err("direct HTTP options require version 5".into());
+        } else if !self.verified_options() {
+            return Err("HTTP option is not allowed in a verified recipe".into());
         }
         if !(200..=599).contains(&self.status) || !(1..=MAX_TIMEOUT_MS).contains(&self.timeout_ms) {
             return Err("invalid HTTP status or timeout_ms".into());
@@ -293,7 +247,7 @@ impl Step {
     fn validate_target(&self, captures: &BTreeSet<&str>) -> Result<(), String> {
         if let Some(url) = &self.url {
             if !self.direct || !self.path.is_empty() {
-                return Err("absolute url requires version 5 and no path".into());
+                return Err("absolute url requires a direct suite and no path".into());
             }
             let url = Url::parse(url).map_err(|_| "invalid request URL")?;
             base_url(&url[..url::Position::AfterPath])?;
@@ -356,7 +310,7 @@ impl Step {
         Ok(())
     }
 
-    fn legacy_options(&self) -> bool {
+    fn verified_options(&self) -> bool {
         matches!(
             self.method,
             Method::GET | Method::POST | Method::PUT | Method::PATCH | Method::DELETE

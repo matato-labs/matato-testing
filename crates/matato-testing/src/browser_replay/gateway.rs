@@ -22,7 +22,7 @@ const REQUEST_LIMIT: usize = 64;
 #[derive(Clone)]
 pub(super) struct Gateway {
     pub(super) origin: Url,
-    pub(super) get_only: Option<Arc<BTreeSet<String>>>,
+    pub(super) paths: Arc<BTreeSet<String>>,
     pub(super) frame: String,
     pub(super) violated: Arc<AtomicBool>,
     pub(super) requests: Arc<AtomicUsize>,
@@ -51,35 +51,20 @@ impl Gateway {
 
     fn request(&self, request: &playwright_rs::Request) -> Option<Request<Vec<u8>>> {
         let url = safe_page_url(&self.origin, &request.url())?;
-        let body = request.post_data_buffer().unwrap_or_default();
-        let method = request.method();
         if runtime::is_cancelled()
             || self.violated.load(Ordering::Acquire)
             || self.requests.fetch_add(1, Ordering::Relaxed) >= REQUEST_LIMIT
             || request.frame()?.guid() != self.frame
-            || !matches!(method.as_str(), "GET" | "POST")
-            || body.len() > PROOF_LIMIT as usize
+            || request.method() != "GET"
+            || request
+                .post_data_buffer()
+                .is_some_and(|body| !body.is_empty())
+            || url.query().is_some()
+            || !self.paths.contains(url.path())
         {
             return None;
         }
-        if let Some(paths) = &self.get_only
-            && (method != "GET"
-                || !body.is_empty()
-                || url.query().is_some()
-                || !paths.contains(url.path()))
-        {
-            return None;
-        }
-        let mut outgoing = Request::builder().method(method.as_str()).uri(url.as_str());
-        if method == "POST" {
-            let headers = request.headers();
-            let content_type = headers.get("content-type")?;
-            if content_type != "application/x-www-form-urlencoded" {
-                return None;
-            }
-            outgoing = outgoing.header("content-type", content_type);
-        }
-        outgoing.body(body).ok()
+        Request::get(url.as_str()).body(Vec::new()).ok()
     }
 }
 

@@ -59,7 +59,7 @@ The runner follows scenario and step order. An optional scenario-level `cleanup`
 
 ## WebSocket steps
 
-Use the same V5 config. In the example above, insert `open` and `subscribe` before `publish`. Replace the HTTP `wait` step with `wait-event` and `close`. This checks the event for the captured job ID.
+Use the same config. In the example above, insert `open` and `subscribe` before `publish`. Replace the HTTP `wait` step with `wait-event` and `close`. This checks the event for the captured job ID.
 
 ```json
 [
@@ -80,6 +80,6 @@ Use the same V5 config. In the example above, insert `open` and `subscribe` befo
 
 Each step uses its own `timeout_ms` (default 5000). Incoming messages are limited to 1 MiB. WebSocket message contents are redacted from reports.
 
-## V4 verification and legacy replay
+## Verify HTTP against an operator policy
 
-[V4 verification](cli.md#draft-and-verify) remains available. A V4 HTTP manifest wraps ordered `scenarios` in a V2 `recipe` with the same ID. It uses an [operator policy](cli.md#operator-fixture-policy) and only supports bodyless GET and one bodyless POST paired with captured-ID cleanup. It cannot use V5 step options. V2 and formerly approved V3 suites still replay with their original rules.
+Use the separate [draft and verify workflow](cli.md#draft-and-verify). It requires an [operator policy](cli.md#operator-fixture-policy) and supports only bodyless GET and one bodyless POST paired with captured-ID cleanup. Use the manifest from that workflow, not the direct suite format above.

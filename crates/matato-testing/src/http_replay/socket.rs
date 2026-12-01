@@ -71,7 +71,7 @@ impl<'a> Sessions<'a> {
             Action::Close => {
                 self.connection(name, deadline)?
                     .close(None)
-                    .map_err(|_| transport("WebSocket close failed"))?;
+                    .map_err(|_| transport())?;
                 self.0.remove(name);
                 Ok(None)
             }
@@ -79,14 +79,11 @@ impl<'a> Sessions<'a> {
     }
 
     fn connection(&mut self, name: &str, deadline: Instant) -> Result<&mut Connection, Issue> {
-        let socket = self
-            .0
-            .get_mut(name)
-            .ok_or_else(|| transport("WebSocket connection is not open"))?;
+        let socket = self.0.get_mut(name).ok_or_else(transport)?;
         match socket.get_mut() {
             MaybeTlsStream::Plain(stream) => stream.deadline = deadline,
             MaybeTlsStream::Rustls(stream) => stream.get_mut().deadline = deadline,
-            _ => return Err(transport("unsupported WebSocket transport")),
+            _ => return Err(transport()),
         }
         Ok(socket)
     }
@@ -97,25 +94,20 @@ fn connect(
     headers: &[(String, String)],
     deadline: Instant,
 ) -> Result<Connection, Issue> {
-    let target = socket_url(url).map_err(transport)?;
-    let mut request = url
-        .into_client_request()
-        .map_err(|_| transport("invalid WebSocket handshake"))?;
+    let target = socket_url(url).map_err(|_| transport())?;
+    let mut request = url.into_client_request().map_err(|_| transport())?;
     for (name, value) in headers {
-        let name = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| transport("invalid WebSocket header"))?;
-        let value =
-            HeaderValue::from_str(value).map_err(|_| transport("invalid WebSocket header"))?;
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| transport())?;
+        let value = HeaderValue::from_str(value).map_err(|_| transport())?;
         request.headers_mut().append(name, value);
     }
-    let stream =
-        open_stream(&target, deadline).map_err(|_| transport("WebSocket TCP connection failed"))?;
+    let stream = open_stream(&target, deadline).map_err(|_| transport())?;
     let config = WebSocketConfig::default()
         .max_message_size(Some(MESSAGE_LIMIT))
         .max_frame_size(Some(MESSAGE_LIMIT));
     client_tls_with_config(request, stream, Some(config), None)
         .map(|(socket, _)| socket)
-        .map_err(|_| transport("WebSocket handshake failed"))
+        .map_err(|_| transport())
 }
 
 fn open_stream(target: &Url, deadline: Instant) -> io::Result<DeadlineIo> {
@@ -141,9 +133,7 @@ fn send(socket: &mut Connection, message: &Message) -> Result<usize, Issue> {
         Message::Bytes(bytes) => Frame::binary(bytes.clone()),
     };
     let size = frame.len();
-    socket
-        .send(frame)
-        .map_err(|_| transport("WebSocket send failed"))?;
+    socket.send(frame).map_err(|_| transport())?;
     Ok(size)
 }
 
@@ -157,9 +147,7 @@ fn receive(
         remaining(deadline).map_err(receive_timeout)?;
         let frame = socket.read().map_err(receive_error)?;
         if frame.is_close() {
-            return Err(transport(
-                "peer closed the WebSocket before a matching message",
-            ));
+            return Err(transport());
         }
         if (frame.is_text() || frame.is_binary()) && matches_message(&frame, checks, captures) {
             return Ok(frame.len());
@@ -204,26 +192,22 @@ fn matches_message(frame: &Frame, checks: &Expectation, captures: &mut Captures)
 fn receive_error(error: Error) -> Issue {
     match error {
         Error::Io(error) => receive_timeout(error),
-        _ => transport("WebSocket receive failed"),
+        _ => transport(),
     }
 }
 
 fn receive_timeout(error: io::Error) -> Issue {
     if timed_out(&error) && !runtime::is_cancelled() {
-        return Issue::mismatch(
-            "no matching WebSocket message before deadline",
-            "matching message",
-            "no match",
-        );
+        return Issue::mismatch(SafeValue::Redacted, SafeValue::Redacted);
     }
-    transport("WebSocket receive failed")
+    transport()
 }
 
-fn transport(detail: &'static str) -> Issue {
+fn transport() -> Issue {
     if runtime::is_cancelled() {
-        Issue::blocked(Diagnostic::Cancelled, "run cancelled")
+        Issue::blocked(Diagnostic::Cancelled)
     } else {
-        Issue::transport(detail)
+        Issue::transport()
     }
 }
 

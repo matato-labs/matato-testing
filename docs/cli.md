@@ -15,7 +15,7 @@ New HTTP and WebSocket scenarios use one `suite.json`. The config describes the 
 
 ## Draft and verify
 
-Use this separate V4 workflow if you want policy-gated verification or need the existing read-only browser or pinned command formats:
+Use this workflow for policy-gated HTTP, read-only browser, or pinned command suites:
 
 1. Write one [HTTP](http-suites.md) or [read-only browser](#optional-browser-adapter) `suite.json`. Put it in the [draft bundle](#draft-bundle).
 2. Stage with `matato-testing plan --root "$root" --draft-stdin < draft.json`. Exit `2` with a draft ID means staged. Nothing has run or been saved under `suites/`.
@@ -99,11 +99,12 @@ Use `--root <git-root>` from another directory. In Pi, use `/matato-testing desc
 
 ## Execute
 
-Use a saved suite ID or unique scenario ID. A suite ID takes precedence. Verified V4 and approved V3 suites require intact contents and the exact saved binding. Saved replay does not need the policy file or historical report.
+Use a saved suite ID or unique scenario ID. A suite ID takes precedence. Verified suites require intact contents and the exact saved binding. Saved replay does not need the policy file or historical report.
 
 | Suite | Required options |
 | --- | --- |
-| [HTTP](http-suites.md) | V5: uses `base_url` from the config; `--url` overrides it. V2–V4: `--url <base-url>` is required. |
+| [Direct HTTP/WebSocket](http-suites.md) | Uses `base_url` from the config. `--url` overrides it. |
+| Verified HTTP | `--url <base-url>` |
 | Browser | `--url <origin> --fixture <id>` |
 | [Command](v1-contract.md) | `--profile <id>` |
 
@@ -112,9 +113,7 @@ matato-testing execute health-check --url http://127.0.0.1:18765
 matato-testing execute '*' --url http://127.0.0.1:18765
 ```
 
-In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the same options. Replay does not call an agent, edit assertions, or retry. Quote `'*'` in a shell. Wildcard runs in suite-ID order, includes V5 HTTP suites with configured URLs, and skips legacy suites that lack binding options. Invalid suites or no eligible suites block.
-
-Legacy V1 command, V2 HTTP, and approved V3 suites still replay. `run`, `validate`, and `publish-baseline` are not aliases.
+In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the same options. Replay does not call an agent, edit assertions, or retry. Quote `'*'` in a shell. Wildcard runs in suite-ID order, includes direct HTTP suites, and skips verified suites that lack binding options. Invalid suites or no eligible suites block.
 
 ### Reports
 
@@ -135,4 +134,4 @@ The terminal shows a scenario table and the first issue, if any. Add `--verbose`
 
 Each step has `id`, `action`, and optional `timeout_ms` (1–300000; default 5000). Use `navigate` or `assert_url` with `path`, `assert_visible` with `selector`, or `assert_text` with `selector` and exact `text`. Selectors use `{test_id}` or `{role, name}` and must match once.
 
-V4 allows only same-origin bodyless GET on allowed paths. JavaScript, service workers, downloads, redirects, and popups are disabled. Approved V3 can still replay `click` and `fill` and bounded same-origin form POST. Neither format resets app data.
+Browser replay allows only same-origin bodyless GET on allowed paths. JavaScript, service workers, downloads, redirects, and popups are disabled. Replay does not reset app data.

@@ -6,7 +6,7 @@ case "$1" in
         if [ "$1" = partial-start ]; then exit 17; fi
         ;;
     ready)
-        test -f "owned-$MATATO_RUN_ID" || test -f "$MATATO_TARGET"
+        test -f "owned-$MATATO_RUN_ID"
         ;;
     stop|slow-stop)
         rm -f -- "owned-$MATATO_RUN_ID"

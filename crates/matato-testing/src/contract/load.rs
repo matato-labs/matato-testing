@@ -11,29 +11,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub fn load(root: &Path, suite_id: &str, profile_id: &str) -> Result<LoadedSuite, String> {
-    validate_id(suite_id)?;
-    validate_id(profile_id)?;
-    let root = project_root(root)?;
-    if requires_saved_loader(&root, suite_id)? {
-        return match preflight(
-            &root,
-            suite_id,
-            &Bindings {
-                profile: Some(profile_id.into()),
-                ..Default::default()
-            },
-        )? {
-            Resolved::Command(suite) => Ok(suite),
-            _ => Err("expected a command suite".into()),
-        };
-    }
-    let project: Project = json(&root, PROJECT)?;
-    let suite: Suite = json(&root, &format!("{}/suite.json", suite_dir(suite_id)))?;
-    validate_command(&Inputs::legacy(&root), suite_id, profile_id, suite, project)
-        .map(|(suite, _)| suite)
-}
-
 fn validate_command(
     inputs: &Inputs<'_>,
     suite_id: &str,
@@ -73,25 +50,19 @@ fn validate_command(
     let mut selected = None;
     for mut profile in project.profiles {
         insert_id(&mut profiles, &profile.id, "profile")?;
-        let matches = profile.id == profile_id;
-        if matches {
+        if profile.id == profile_id {
             covered.extend(
                 profile
                     .runtime
                     .programs()
                     .into_iter()
-                    .flatten()
                     .map(program_name)
                     .collect::<Result<Vec<_>, _>>()?,
             );
-        }
-        if matches || inputs.legacy {
             profile
                 .runtime
                 .resolve(inputs)
                 .map_err(|e| format!("profile {}: {e}", profile.id))?;
-        }
-        if matches {
             selected = Some(profile.runtime);
         }
     }
@@ -102,7 +73,6 @@ fn validate_command(
             profile_id: profile_id.into(),
             profile,
             suite,
-            verified: false,
         },
         covered,
     ))
@@ -149,23 +119,11 @@ pub(super) fn real_path(root: &Path, relative: &str, directory: bool) -> io::Res
 pub(crate) struct Inputs<'a> {
     root: &'a Path,
     staged: Option<(&'a str, &'a Path)>,
-    legacy: bool,
 }
 
 impl<'a> Inputs<'a> {
     fn saved(root: &'a Path) -> Self {
-        Self {
-            root,
-            staged: None,
-            legacy: false,
-        }
-    }
-
-    fn legacy(root: &'a Path) -> Self {
-        Self {
-            legacy: true,
-            ..Self::saved(root)
-        }
+        Self { root, staged: None }
     }
 
     pub(crate) fn candidate(root: &'a Path, suite_dir: &'a str, stage: &'a Path) -> Self {
@@ -186,9 +144,6 @@ impl<'a> Inputs<'a> {
             {
                 return real_path(stage, path, directory).map_err(|e| e.to_string());
             }
-        }
-        if self.legacy {
-            return contained(self.root, Path::new(relative), directory);
         }
         if relative == "." && directory {
             return Ok(self.root.into());
@@ -277,33 +232,12 @@ pub(super) fn manifest(root: &Path, id: &str) -> Result<Vec<u8>, &'static str> {
         .map_err(|_| "manifest is not a readable regular file")
 }
 
-pub(super) fn requires_saved_loader(root: &Path, id: &str) -> Result<bool, String> {
-    let directory = match real_path(root, &suite_dir(id), true) {
-        Ok(path) => path,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(_) => return Err("cannot inspect suite directory".into()),
-    };
-    match fs::symlink_metadata(directory.join("verification.json")) {
-        Ok(_) => return Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-        Err(_) => return Err("cannot inspect verification sidecar".into()),
-    }
-    match fs::symlink_metadata(directory.join("approval.json")) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(manifest(root, id)
-            .ok()
-            .and_then(|bytes| identity(&bytes, id).ok())
-            .is_some_and(|h| h.approved || h.direct_http)),
-        Err(_) => Err("cannot inspect approval sidecar".into()),
-    }
-}
-
 pub(crate) fn saved_identity(root: &Path, id: &str) -> Result<Identity, &'static str> {
     let bytes = manifest(root, id)?;
     let h = identity(&bytes, id)?;
     match h.kind {
         Kind::Command => {
-            let suite: Suite = recipe(&bytes, &h, id)?;
+            let suite: Suite = recipe(&bytes, Kind::Command, id)?;
             if suite.scenarios.is_empty() {
                 return Err("command suite must contain scenarios");
             }
@@ -318,8 +252,7 @@ pub(crate) fn saved_identity(root: &Path, id: &str) -> Result<Identity, &'static
             }
         }
         Kind::Http => {
-            super::http::validate_suite(recipe(&bytes, &h, id)?, id)
-                .map_err(|_| "invalid HTTP scenario or step")?;
+            load_http(&bytes, &h, id)?;
         }
         Kind::Browser => {
             super::browser::BrowserSuite::parse(&bytes, id)
@@ -338,23 +271,23 @@ struct Envelope<T> {
     recipe: T,
 }
 
-fn recipe<T: DeserializeOwned>(
-    bytes: &[u8],
-    identity: &Identity,
-    id: &str,
-) -> Result<T, &'static str> {
+fn recipe<T: DeserializeOwned>(bytes: &[u8], kind: Kind, id: &str) -> Result<T, &'static str> {
     let invalid = "invalid suite recipe";
-    if !identity.approved {
-        return serde_json::from_slice(bytes).map_err(|_| invalid);
-    }
     let envelope: Envelope<T> = serde_json::from_slice(bytes).map_err(|_| invalid)?;
-    if envelope.version != if identity.verified { 4 } else { 3 }
-        || envelope.kind != identity.kind
-        || envelope.id != id
-    {
+    if envelope.version != 4 || envelope.kind != kind || envelope.id != id {
         return Err(invalid);
     }
     Ok(envelope.recipe)
+}
+
+fn load_http(bytes: &[u8], h: &Identity, id: &str) -> Result<super::http::HttpSuite, &'static str> {
+    let invalid = "invalid HTTP scenario or step";
+    let suite = if h.direct_http {
+        serde_json::from_slice(bytes).map_err(|_| invalid)?
+    } else {
+        recipe(bytes, Kind::Http, id)?
+    };
+    super::http::validate_suite(suite, id, !h.direct_http).map_err(|_| invalid)
 }
 
 pub enum Resolved {
@@ -370,12 +303,12 @@ fn materialize(
     h: &Identity,
     binding: &Binding,
 ) -> Result<(Resolved, BTreeSet<String>), &'static str> {
-    if h.kind != binding.kind() {
-        return Err("binding does not match suite kind");
+    if h.direct_http || h.kind != binding.kind() {
+        return Err("expected a verified manifest matching the binding");
     }
     match binding {
         Binding::Command { profile } => {
-            let suite = recipe(bytes, h, id)?;
+            let suite = recipe(bytes, Kind::Command, id)?;
             let project: Project = serde_json::from_slice(
                 &inputs
                     .bytes(PROJECT)
@@ -385,28 +318,18 @@ fn materialize(
             if !project.profiles.iter().any(|p| &p.id == profile) {
                 return Err("unknown profile");
             }
-            let (mut suite, required) = validate_command(inputs, id, profile, suite, project)
+            let (suite, required) = validate_command(inputs, id, profile, suite, project)
                 .map_err(|_| "invalid command suite, plan, profile, or executable input")?;
-            if h.verified && !matches!(suite.profile, super::RuntimeProfile::Managed { .. }) {
-                return Err("verified command requires a managed profile with cleanup");
-            }
-            suite.verified = h.verified;
             Ok((Resolved::Command(suite), required))
         }
         Binding::Http { url } => {
             let url = super::http::base_url(url).map_err(|_| "invalid HTTP base URL")?;
-            let suite = super::http::validate_suite(recipe(bytes, h, id)?, id)
-                .map_err(|_| "invalid HTTP scenario or step")?;
+            let suite = load_http(bytes, h, id)?;
             Ok((Resolved::Http(suite, url), BTreeSet::new()))
         }
         Binding::Browser { url, fixture } => {
-            let suite = super::browser::BrowserSuite::parse(bytes, id).map_err(|_| {
-                if h.verified {
-                    "invalid V4 browser manifest; use literal paths and read-only actions"
-                } else {
-                    "invalid browser manifest"
-                }
-            })?;
+            let suite = super::browser::BrowserSuite::parse(bytes, id)
+                .map_err(|_| "invalid browser manifest; use literal paths and read-only actions")?;
             let binding = suite
                 .resolve_binding(Some(url), Some(fixture))
                 .map_err(|_| "browser binding does not match fixture manifest")?;
@@ -425,9 +348,6 @@ pub(crate) fn validate_candidate(
         .bytes(&path)
         .map_err(|_| "cannot read candidate manifest")?;
     let header = identity(&bytes, id)?;
-    if !header.approved {
-        return Err("candidate must use a version-3 or version-4 envelope");
-    }
     let (_, mut required) = materialize(inputs, id, &bytes, &header, binding)?;
     required.insert(path);
     Ok(required)
@@ -440,107 +360,59 @@ pub(crate) fn verified_candidate(
     binding: &Binding,
 ) -> Result<Resolved, &'static str> {
     let h = identity(bytes, id)?;
-    if !h.verified {
-        return Err("staged verification requires version 4");
-    }
     materialize(inputs, id, bytes, &h, binding).map(|(resolved, _)| resolved)
 }
 
-fn sidecar(h: &Identity) -> &'static str {
-    if h.verified {
-        "verification.json"
-    } else {
-        "approval.json"
-    }
-}
+const RECEIPT: &str = "verification.json";
 
-fn saved_approval(
-    root: &Path,
-    id: &str,
-    h: &Identity,
-    binding: &Binding,
-) -> Result<Option<Approval>, &'static str> {
-    let directory = suite_dir(id);
-    let path = format!("{directory}/{}", sidecar(h));
-    let approval = match real_path(root, &path, false) {
-        Ok(path) => fs::read(path).map_err(|_| "cannot read approval sidecar")?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound && !h.approved => {
-            if !matches!(fs::symlink_metadata(root.join(&directory).join("verification.json")), Err(e) if e.kind() == io::ErrorKind::NotFound)
-            {
-                return Err("verification sidecar requires a version-4 manifest");
-            }
-            return Ok(None);
-        }
-        Err(_) if h.verified => return Err("missing or unsafe verification sidecar"),
-        Err(_) => return Err("missing or unsafe approval sidecar"),
-    };
+fn saved_verification(root: &Path, id: &str) -> Result<(Approval, String), &'static str> {
+    let path = real_path(root, &format!("{}/{RECEIPT}", suite_dir(id)), false)
+        .map_err(|_| "missing or unsafe verification sidecar")?;
+    let bytes = fs::read(path).map_err(|_| "cannot read verification sidecar")?;
     let approval: Approval =
-        serde_json::from_slice(&approval).map_err(|_| "invalid approval sidecar")?;
+        serde_json::from_slice(&bytes).map_err(|_| "invalid verification sidecar")?;
+    let policy = approval
+        .fixture_policy
+        .as_ref()
+        .filter(|policy| is_hex_id(policy, 64));
     if approval.version != 1
         || approval.revision == 0
         || approval.plan.trim().is_empty()
-        || approval.reference.trim().is_empty()
-        || !valid_receipt(h, &approval)
+        || !is_hex_id(&approval.reference, 32)
     {
-        return Err("invalid approval version, revision, plan, or reference");
+        return Err("invalid verification version, revision, plan, or reference");
     }
-    if &approval.binding != binding {
-        return Err("supplied binding does not match the approved binding");
-    }
-    Ok(Some(approval))
+    let policy = policy.ok_or("invalid verification policy digest")?.clone();
+    Ok((approval, policy))
 }
 
-fn valid_receipt(h: &Identity, approval: &Approval) -> bool {
-    match &approval.fixture_policy {
-        Some(policy) => h.verified && is_hex_id(policy, 64) && is_hex_id(&approval.reference, 32),
-        None => !h.verified,
-    }
-}
-
-fn verify_approval(
+fn verify_receipt(
     inputs: &Inputs<'_>,
     id: &str,
-    h: &Identity,
     approval: &Approval,
+    policy: &str,
     (manifest_bytes, mut required): (&[u8], BTreeSet<String>),
 ) -> Result<(), &'static str> {
     let directory = suite_dir(id);
     let manifest = format!("{directory}/suite.json");
     required.insert(manifest.clone());
     if !required.is_subset(&approval.files) {
-        return Err("approval omits required executable or manifest inputs");
+        return Err("verification omits required executable or manifest inputs");
     }
-    if h.verified
-        && approval
-            .files
-            .contains(&format!("{directory}/verification.json"))
-    {
-        return Err("verification sidecar cannot cover itself");
-    }
-    if h.approved {
-        check_candidate_tree(
-            &inputs.root.join(&directory),
-            &directory,
-            &approval.files,
-            Some(sidecar(h)),
-        )?;
-    }
+    check_candidate_tree(
+        &inputs.root.join(&directory),
+        &directory,
+        &approval.files,
+        Some(RECEIPT),
+    )?;
     let files = covered_files(inputs, id, &approval.files)?;
     let digest = revision_digest(id, approval, &files);
-    let digest = match &approval.fixture_policy {
-        Some(policy) => verification_digest(&digest, policy, &approval.reference),
-        None => digest,
-    };
     if files[&manifest].bytes != manifest_bytes
-        || (h.kind == Kind::Command
+        || (approval.binding.kind() == Kind::Command
             && files[&format!("{directory}/plan.md")].bytes != approval.plan.as_bytes())
-        || digest != approval.digest
+        || verification_digest(&digest, policy, &approval.reference) != approval.digest
     {
-        return Err(if h.verified {
-            "suite bytes do not match the verified revision"
-        } else {
-            "suite bytes do not match the approved revision"
-        });
+        return Err("suite bytes do not match the verified revision");
     }
     Ok(())
 }
@@ -554,13 +426,13 @@ pub(crate) fn preflight(
     let bytes = manifest(root, id)?;
     let h = identity(&bytes, id)?;
     if h.direct_http {
-        let directory = root.join(suite_dir(id));
-        if ["approval.json", "verification.json"].iter().any(|name| {
-            !matches!(fs::symlink_metadata(directory.join(name)), Err(e) if e.kind() == io::ErrorKind::NotFound)
-        }) {
+        if !matches!(fs::symlink_metadata(root.join(suite_dir(id)).join(RECEIPT)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound)
+        {
             return Err("direct HTTP suites do not use a sidecar");
         }
-        return super::http::direct_suite(&bytes, id, bindings.url.as_deref());
+        let suite = load_http(&bytes, &h, id)?;
+        return super::http::resolve_direct(suite, bindings.url.as_deref());
     }
     let mut binding = match h.kind {
         Kind::Command => Binding::Command {
@@ -581,16 +453,13 @@ pub(crate) fn preflight(
         },
     };
     binding.normalize()?;
-    let approval = saved_approval(root, id, &h, &binding)?;
-    let inputs = if approval.is_none() {
-        Inputs::legacy(root)
-    } else {
-        Inputs::saved(root)
-    };
-    let (resolved, required) = materialize(&inputs, id, &bytes, &h, &binding)?;
-    if let Some(approval) = approval {
-        verify_approval(&inputs, id, &h, &approval, (&bytes, required))?;
+    let (approval, policy) = saved_verification(root, id)?;
+    if approval.binding != binding {
+        return Err("supplied binding does not match the verified binding");
     }
+    let inputs = Inputs::saved(root);
+    let (resolved, required) = materialize(&inputs, id, &bytes, &h, &binding)?;
+    verify_receipt(&inputs, id, &approval, &policy, (&bytes, required))?;
     Ok(resolved)
 }
 
@@ -638,49 +507,4 @@ fn validate_plan(plan: &str, scenarios: &BTreeSet<String>) -> Result<(), String>
         ));
     }
     Ok(())
-}
-
-pub(super) fn project_root(root: &Path) -> Result<PathBuf, String> {
-    let root = root
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", root.display()))?;
-    if !root.is_dir() {
-        return Err("project root must be a directory".into());
-    }
-    Ok(root)
-}
-
-pub(super) fn json<T: DeserializeOwned>(root: &Path, relative: &str) -> Result<T, String> {
-    serde_json::from_str(&read(root, relative)?).map_err(|e| format!("{relative}: {e}"))
-}
-
-fn read(root: &Path, relative: &str) -> Result<String, String> {
-    fs::read_to_string(contained(root, Path::new(relative), false)?)
-        .map_err(|e| format!("{relative}: {e}"))
-}
-
-fn contained(root: &Path, relative: &Path, directory: bool) -> Result<PathBuf, String> {
-    let path = root
-        .join(relative)
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", relative.display()))?;
-    if !path.starts_with(root) {
-        return Err(format!("{} escapes project root", relative.display()));
-    }
-    if !(if directory {
-        path.is_dir()
-    } else {
-        path.is_file()
-    }) {
-        return Err(format!(
-            "{} must be a {}",
-            relative.display(),
-            if directory {
-                "directory"
-            } else {
-                "regular file"
-            }
-        ));
-    }
-    Ok(path)
 }

@@ -1,4 +1,3 @@
-pub mod baseline;
 #[cfg(feature = "browser")]
 pub mod browser_replay;
 pub mod contract;

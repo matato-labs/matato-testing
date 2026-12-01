@@ -122,9 +122,7 @@ fn failed_start_stops_once_even_if_it_partly_started() {
 fn spawn_failure_after_acquiring_ownership_still_attempts_stop() {
     let root = fixture();
     let mut profile = managed(root.path(), "start", "ready", "stop");
-    let RuntimeProfile::Managed { start, .. } = &mut profile else {
-        unreachable!()
-    };
+    let RuntimeProfile::Managed { start, .. } = &mut profile;
     start.program = root.path().join("invalid-executable");
     fs::write(&start.program, b"not an executable format").unwrap();
     fs::set_permissions(&start.program, fs::Permissions::from_mode(0o700)).unwrap();
@@ -152,24 +150,6 @@ fn stop_timeout_is_reported_and_stop_is_not_retried() {
     );
     assert!(began.elapsed() < Duration::from_secs(3));
     stopped_once(root.path());
-}
-
-#[test]
-fn connect_only_never_stops_the_explicit_target() {
-    let root = fixture();
-    let target = root.path().join("external");
-    fs::write(&target, b"already running").unwrap();
-    for check in ["ready", "hang"] {
-        let profile = RuntimeProfile::External {
-            target: target.to_str().unwrap().into(),
-            readiness: command(root.path(), check, if check == "hang" { 150 } else { 2000 }),
-        };
-        let mut runtime = Runtime::new(&profile, RUN);
-        assert_eq!(runtime.prepare().is_ok(), check == "ready");
-        runtime.finish().unwrap();
-        assert_eq!(fs::read(&target).unwrap(), b"already running");
-        assert!(!root.path().join("stops-test-run").exists());
-    }
 }
 
 #[test]

@@ -47,8 +47,6 @@ pub struct Step {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Navigate { path: String },
-    Fill { selector: Selector, value: String },
-    Click { selector: Selector },
     AssertVisible { selector: Selector },
     AssertText { selector: Selector, text: String },
     AssertUrl { path: String },
@@ -168,50 +166,30 @@ impl BrowserSuite {
         Ok(suite)
     }
 
-    pub(crate) fn verified(&self) -> bool {
-        self.version == 4
-    }
-
     pub(crate) fn navigation_paths(&self) -> impl Iterator<Item = &str> {
         self.scenarios
             .iter()
             .flat_map(BrowserScenario::navigation_paths)
     }
 
-    fn verified_scope(&self) -> bool {
-        super::http::literal_path(&self.fixture_check_path)
-            && self
-                .scenarios
-                .iter()
-                .flat_map(|s| &s.steps)
-                .all(|step| match &step.action {
-                    Action::Navigate { path } | Action::AssertUrl { path } => {
-                        super::http::literal_path(path)
-                    }
-                    Action::AssertVisible { .. } | Action::AssertText { .. } => true,
-                    _ => false,
-                })
-    }
-
     pub fn validate(&self, expected_id: &str) -> Result<(), Diagnostic> {
         let invalid = Diagnostic::InvalidManifest;
         let _ = self.kind;
-        if !matches!(self.version, 3 | 4)
+        if self.version != 4
             || self.id != expected_id
             || self.scenarios.is_empty()
-            || self.verified() && !self.verified_scope()
+            || !super::http::literal_path(&self.fixture_check_path)
         {
             return Err(invalid);
         }
         let mut ids = BTreeSet::new();
         unique(&mut ids, &self.id)?;
         unique(&mut BTreeSet::new(), &self.fixture)?;
-        let origin = parse_origin(&self.origin).ok_or(invalid)?;
-        relative_url(&origin, &self.fixture_check_path).ok_or(invalid)?;
+        parse_origin(&self.origin).ok_or(invalid)?;
         ids.clear();
         for scenario in &self.scenarios {
             unique(&mut ids, &scenario.id)?;
-            scenario.validate(&origin)?;
+            scenario.validate()?;
         }
         Ok(())
     }
@@ -256,15 +234,14 @@ impl BrowserScenario {
         })
     }
 
-    fn validate(&self, origin: &Url) -> Result<(), Diagnostic> {
+    fn validate(&self) -> Result<(), Diagnostic> {
         let mut ids = BTreeSet::new();
         if self.steps.is_empty() {
             return Err(Diagnostic::InvalidManifest);
         }
         for step in &self.steps {
             unique(&mut ids, &step.id)?;
-            if !(1..=super::MAX_TIMEOUT_MS).contains(&step.timeout_ms) || !step.action.valid(origin)
-            {
+            if !(1..=super::MAX_TIMEOUT_MS).contains(&step.timeout_ms) || !step.action.valid() {
                 return Err(Diagnostic::InvalidManifest);
             }
         }
@@ -273,18 +250,15 @@ impl BrowserScenario {
 }
 
 impl Action {
-    fn valid(&self, origin: &Url) -> bool {
+    fn valid(&self) -> bool {
         match self {
-            Self::Navigate { path } | Self::AssertUrl { path } => {
-                relative_url(origin, path).is_some()
+            Self::Navigate { path } | Self::AssertUrl { path } => super::http::literal_path(path),
+            Self::AssertVisible { selector } | Self::AssertText { selector, .. } => {
+                match selector {
+                    Selector::TestId { test_id } => !test_id.is_empty(),
+                    Selector::Role { .. } => true,
+                }
             }
-            Self::Fill { selector, .. }
-            | Self::Click { selector }
-            | Self::AssertVisible { selector }
-            | Self::AssertText { selector, .. } => match selector {
-                Selector::TestId { test_id } => !test_id.is_empty(),
-                Selector::Role { .. } => true,
-            },
         }
     }
 }

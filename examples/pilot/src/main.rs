@@ -1,12 +1,14 @@
 mod http;
-mod runtime;
-mod scenario;
 
-use std::{env, io, process::ExitCode};
+use std::{
+    env, io,
+    net::{Ipv4Addr, TcpListener},
+    process::ExitCode,
+};
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(code) => code,
+    match serve() {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("pilot: {error}");
             ExitCode::FAILURE
@@ -14,20 +16,19 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> io::Result<ExitCode> {
-    let args: Vec<_> = env::args().skip(1).collect();
-    match args.as_slice() {
-        [cmd] if cmd == "serve" => runtime::serve(None)?,
-        [cmd, dir] if cmd == "serve-managed" => runtime::serve(Some(dir.as_ref()))?,
-        [cmd] if cmd == "start" => runtime::start()?,
-        [cmd] if cmd == "stop" => runtime::stop()?,
-        [cmd] if cmd == "ready" => runtime::ready()?,
-        [cmd, id] if cmd == "replay" => return scenario::replay(id),
-        _ => {
-            return Err(io::Error::other(
-                "expected serve, start, stop, ready or replay <scenario-id>",
-            ));
+fn serve() -> io::Result<()> {
+    let port = env::args()
+        .nth(1)
+        .map_or(Ok(18765), |port| port.parse())
+        .map_err(io::Error::other)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    println!("{}", listener.local_addr()?);
+    let corrupt = env::var("PILOT_ASSERTION_FAILURE").as_deref() == Ok("1");
+    let mut shop = http::Shop::new(corrupt);
+    for stream in listener.incoming() {
+        if let Err(error) = shop.respond(stream?) {
+            eprintln!("HTTP: {error}");
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }

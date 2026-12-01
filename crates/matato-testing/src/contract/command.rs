@@ -53,41 +53,27 @@ fn resolve_path(inputs: &Inputs<'_>, path: &Path, directory: bool) -> Result<Pat
 }
 
 impl RuntimeProfile {
-    pub(super) fn programs(&self) -> [Option<&CommandSpec>; 3] {
-        match self {
-            Self::Managed {
-                start,
-                readiness,
-                stop,
-                ..
-            } => [Some(start), Some(readiness), Some(stop)],
-            Self::External { readiness, .. } => [None, Some(readiness), None],
-        }
+    pub(super) fn programs(&self) -> [&CommandSpec; 3] {
+        let Self::Managed {
+            start,
+            readiness,
+            stop,
+            ..
+        } = self;
+        [start, readiness, stop]
     }
 
     pub(super) fn resolve(&mut self, inputs: &Inputs<'_>) -> Result<(), String> {
-        let (target, commands) = match self {
-            Self::Managed {
-                target,
-                start,
-                readiness,
-                stop,
-            } => (
-                target,
-                [
-                    Some(("start", start)),
-                    Some(("readiness", readiness)),
-                    Some(("stop", stop)),
-                ],
-            ),
-            Self::External { target, readiness } => {
-                (target, [None, Some(("readiness", readiness)), None])
-            }
-        };
+        let Self::Managed {
+            target,
+            start,
+            readiness,
+            stop,
+        } = self;
         if target.trim().is_empty() || target.contains('\0') {
             return Err("target must be nonblank and must not contain NUL".into());
         }
-        for (role, command) in commands.into_iter().flatten() {
+        for (role, command) in [("start", start), ("readiness", readiness), ("stop", stop)] {
             command
                 .resolve(inputs)
                 .map_err(|e| format!("{role}: {e}"))?;

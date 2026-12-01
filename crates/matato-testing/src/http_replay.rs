@@ -1,6 +1,6 @@
 use crate::{
     contract::{
-        Cleanup, ScenarioResult, Status, VERSION,
+        Cleanup,
         http::{self, HttpScenario, HttpSuite, ScenarioStep, Step},
     },
     evidence::{
@@ -28,35 +28,6 @@ const BODY_LIMIT: u64 = 1024 * 1024;
 
 type Captures = BTreeMap<String, Value>;
 
-pub fn run(suite: &HttpSuite, target: &Url) -> (Vec<ScenarioResult>, Cleanup, Option<String>) {
-    let mut cleanup = Cleanup::NotRequired;
-    let mut errors = Vec::new();
-    let scenarios = suite
-        .scenarios
-        .iter()
-        .map(|scenario| {
-            let outcome = run_scenario(&suite.id, scenario, target, None);
-            fold_cleanup(&mut cleanup, &outcome);
-            if let Some(Err((step, error))) = &outcome.cleanup {
-                errors.push(format!(
-                    "{} cleanup: {step}: {}",
-                    scenario.id,
-                    error.legacy_detail()
-                ));
-            }
-            outcome.legacy(scenario)
-        })
-        .collect();
-    if runtime::is_cancelled() {
-        errors.push("run cancelled".into());
-    }
-    (
-        scenarios,
-        cleanup,
-        (!errors.is_empty()).then(|| errors.join("; ")),
-    )
-}
-
 /// Run only the requested scenario when selected; the caller resolves the ID first.
 pub fn run_with_evidence(
     suite: &HttpSuite,
@@ -71,7 +42,7 @@ pub fn run_with_evidence(
         .filter(|scenario| scenario_id.is_none_or(|id| id == scenario.id))
         .map(|scenario| {
             let started = Instant::now();
-            let outcome = run_scenario(&suite.id, scenario, target, Some(&mut *evidence));
+            let outcome = run_scenario(&suite.id, scenario, target, evidence);
             fold_cleanup(&mut cleanup, &outcome);
             outcome.safe(scenario, started.elapsed())
         })
@@ -94,58 +65,32 @@ pub fn run_with_evidence(
 
 struct Issue {
     diagnostic: Diagnostic,
-    detail: String,
-    compared: Option<Comparison>,
-}
-
-struct Comparison {
-    expected: String,
-    actual: String,
-    safe: (SafeValue, SafeValue),
+    compared: Option<(SafeValue, SafeValue)>,
 }
 
 impl Issue {
-    fn blocked(diagnostic: Diagnostic, detail: impl ToString) -> Self {
+    fn blocked(diagnostic: Diagnostic) -> Self {
         Self {
             diagnostic,
-            detail: detail.to_string(),
             compared: None,
         }
     }
 
-    fn transport(detail: impl ToString) -> Self {
-        Self::blocked(Diagnostic::TransportFailed, detail)
+    fn transport() -> Self {
+        Self::blocked(Diagnostic::TransportFailed)
     }
 
-    fn mismatch(detail: impl Into<String>, expected: impl ToString, actual: impl ToString) -> Self {
-        let expected = expected.to_string();
-        let actual = actual.to_string();
-        let safe = (
-            SafeValue::unknown(Some(&expected)),
-            SafeValue::unknown(Some(&actual)),
-        );
+    fn mismatch(expected: SafeValue, actual: SafeValue) -> Self {
         Self {
             diagnostic: Diagnostic::AssertionMismatch,
-            detail: detail.into(),
-            compared: Some(Comparison {
-                expected,
-                actual,
-                safe,
-            }),
+            compared: Some((expected, actual)),
         }
     }
 
     fn safe_values(&self) -> (Option<SafeValue>, Option<SafeValue>) {
-        self.compared
-            .as_ref()
-            .map_or((None, None), |c| (Some(c.safe.0), Some(c.safe.1)))
-    }
-
-    fn legacy_detail(&self) -> String {
-        match &self.compared {
-            Some(c) => format!("{}; expected {}, got {}", self.detail, c.expected, c.actual),
-            None => self.detail.clone(),
-        }
+        self.compared.map_or((None, None), |(expected, actual)| {
+            (Some(expected), Some(actual))
+        })
     }
 }
 
@@ -195,32 +140,6 @@ impl Outcome<'_> {
             actual,
         }
     }
-
-    fn legacy(&self, scenario: &HttpScenario) -> ScenarioResult {
-        let replay = self.replay.as_ref();
-        let mut detail = replay.map(|(_, issue, _)| issue.detail.clone());
-        if let Some(Err((id, issue))) = &self.cleanup {
-            let cleanup = format!("cleanup: {id}: {}", issue.legacy_detail());
-            detail = Some(match detail {
-                Some(earlier) => format!("{cleanup}; earlier: {earlier}"),
-                None => cleanup,
-            });
-        }
-        let compared = replay.and_then(|(_, issue, _)| issue.compared.as_ref());
-        ScenarioResult {
-            version: VERSION,
-            scenario_id: scenario.id.clone(),
-            status: match self.status() {
-                StepStatus::Pass => Status::Pass,
-                StepStatus::Fail => Status::Fail,
-                _ => Status::Blocked,
-            },
-            detail,
-            failing_step: replay.map(|(id, _, _)| (*id).into()),
-            expected: compared.map(|c| c.expected.clone()),
-            actual: compared.map(|c| c.actual.clone()),
-        }
-    }
 }
 
 fn fold_cleanup(cleanup: &mut Cleanup, outcome: &Outcome<'_>) {
@@ -242,12 +161,12 @@ fn run_scenario<'a>(
     suite_id: &str,
     scenario: &'a HttpScenario,
     target: &Url,
-    mut evidence: Option<&mut Evidence>,
+    evidence: &mut Evidence,
 ) -> Outcome<'a> {
     let mut captured = Captures::new();
     let mut sockets = socket::Sessions::default();
     let mut outcome = Outcome {
-        not_run: evidence.is_some() && runtime::is_cancelled(),
+        not_run: runtime::is_cancelled(),
         ..Outcome::default()
     };
     let mut lost_id = None;
@@ -260,38 +179,34 @@ fn run_scenario<'a>(
             Phase::Replay
         };
         let key = StepKey::new(suite_id, &scenario.id, id);
-        if evidence.is_some()
-            && (outcome.replay.is_some() || outcome.not_run || runtime::is_cancelled())
-        {
+        if outcome.replay.is_some() || outcome.not_run || runtime::is_cancelled() {
             if outcome.replay.is_none() && !outcome.not_run {
                 outcome.replay = Some((
                     id,
-                    Issue::blocked(Diagnostic::Cancelled, "run cancelled"),
+                    Issue::blocked(Diagnostic::Cancelled),
                     StepStatus::Blocked,
                 ));
             }
-            record(&mut evidence, StepEvidence::not_run(key, phase));
+            evidence.record(StepEvidence::not_run(key, phase));
             continue;
         }
         let started = Instant::now();
         let (result, payload) =
             replay_step(step, target, &mut captured, &mut sockets, &mut lost_id);
         let status = classify(precondition, &result);
-        record(
-            &mut evidence,
-            step_evidence(key, phase, started, status, (&result, payload)),
-        );
+        evidence.record(step_evidence(
+            key,
+            phase,
+            started,
+            status,
+            (&result, payload),
+        ));
         if let Err(issue) = result {
             outcome.replay = Some((id, issue, status));
-            if evidence.is_none() {
-                break;
-            }
         }
     }
-    outcome.cleanup = cleanup(suite_id, scenario, target, &mut captured, &mut evidence);
-    if evidence.is_some() {
-        note_lost_capture(&mut outcome, lost_id);
-    }
+    outcome.cleanup = cleanup(suite_id, scenario, target, &mut captured, evidence);
+    note_lost_capture(&mut outcome, lost_id);
     outcome
 }
 
@@ -304,7 +219,7 @@ fn replay_step<'a>(
 ) -> (Result<(), Issue>, StepPayload) {
     if runtime::is_cancelled() {
         return (
-            Err(Issue::blocked(Diagnostic::Cancelled, "run cancelled")),
+            Err(Issue::blocked(Diagnostic::Cancelled)),
             StepPayload::None(crate::evidence::MissingReason::NotAttempted),
         );
     }
@@ -335,7 +250,7 @@ impl Observation {
 
 fn note_lost_capture<'a>(outcome: &mut Outcome<'a>, lost_id: Option<&'a str>) {
     if let Some(step) = lost_id {
-        let issue = Issue::blocked(Diagnostic::CleanupFailed, "created resource ID unavailable");
+        let issue = Issue::blocked(Diagnostic::CleanupFailed);
         // A different known resource may have been deleted, but this one cannot be addressed.
         if !outcome.cleanup.as_ref().is_some_and(Result::is_err) {
             outcome.cleanup = Some(Err((step, issue)));
@@ -356,12 +271,12 @@ fn cleanup<'a>(
     scenario: &'a HttpScenario,
     target: &Url,
     captured: &mut Captures,
-    evidence: &mut Option<&mut Evidence>,
+    evidence: &mut Evidence,
 ) -> Option<Result<(), (&'a str, Issue)>> {
     let step = scenario.cleanup.as_ref()?;
     let key = StepKey::new(suite_id, &scenario.id, &step.id);
     if endpoint(step, target, captured).is_none() {
-        record(evidence, StepEvidence::not_run(key, Phase::Cleanup));
+        evidence.record(StepEvidence::not_run(key, Phase::Cleanup));
         return None;
     }
     let started = Instant::now();
@@ -375,23 +290,14 @@ fn cleanup<'a>(
     } else {
         StepStatus::Blocked
     };
-    record(
-        evidence,
-        step_evidence(
-            key,
-            Phase::Cleanup,
-            started,
-            status,
-            (&result, observation.payload()),
-        ),
-    );
+    evidence.record(step_evidence(
+        key,
+        Phase::Cleanup,
+        started,
+        status,
+        (&result, observation.payload()),
+    ));
     Some(result.map_err(|issue| (step.id.as_str(), issue)))
-}
-
-fn record(evidence: &mut Option<&mut Evidence>, step: StepEvidence) {
-    if let Some(evidence) = evidence.as_deref_mut() {
-        evidence.record(step);
-    }
 }
 
 fn step_evidence(
@@ -501,7 +407,7 @@ fn poll_until(
         }
         wait_until((Instant::now() + interval).min(deadline));
         if runtime::is_cancelled() {
-            return Err(Issue::blocked(Diagnostic::Cancelled, "run cancelled"));
+            return Err(Issue::blocked(Diagnostic::Cancelled));
         }
         if Instant::now() >= deadline {
             return result;
@@ -526,8 +432,7 @@ fn execute_inner(
     observation: &mut Observation,
     timeout: Duration,
 ) -> Result<(), Issue> {
-    let url =
-        endpoint(step, target, captured).ok_or_else(|| Issue::transport("missing captured ID"))?;
+    let url = endpoint(step, target, captured).ok_or_else(Issue::transport)?;
     let agent: Agent = Agent::config_builder()
         .timeout_global(Some(timeout))
         .max_redirects(0)
@@ -539,7 +444,7 @@ fn execute_inner(
     let headers = safe_headers(request.headers());
     let body_len = request.body().len();
     observation.attempted = true;
-    let mut response = agent.run(request).map_err(Issue::transport)?;
+    let mut response = agent.run(request).map_err(|_| Issue::transport())?;
     // A response confirms the exchange. A transport error does not prove a send.
     observation.request = Some(HttpRequest::observed(
         step.method.as_str(),
@@ -554,12 +459,10 @@ fn execute_inner(
         body: SafeValue::Unavailable,
     });
     if status != step.status {
-        let mut issue = Issue::mismatch("HTTP status differs", step.status, status);
-        issue.compared.as_mut().unwrap().safe = (
+        return Err(Issue::mismatch(
             SafeValue::Number(step.status.into()),
             SafeValue::Number(status.into()),
-        );
-        return Err(issue);
+        ));
     }
     if step.text.is_none() && step.json.is_empty() && step.capture.is_none() {
         return Ok(());
@@ -570,11 +473,11 @@ fn execute_inner(
         .as_reader()
         .take(BODY_LIMIT + 1)
         .read_to_end(&mut body)
-        .map_err(Issue::transport)?;
+        .map_err(|_| Issue::transport())?;
     let truncated = body.len() as u64 > BODY_LIMIT;
     observed.body = SafeValue::bytes(Some(body.len()), truncated);
     if truncated {
-        return Err(Issue::transport("HTTP response body exceeds limit"));
+        return Err(Issue::transport());
     }
     assert_body(step, &body, captured)
 }
@@ -593,7 +496,7 @@ fn request(step: &Step, url: &Url, captures: &Captures) -> Result<Request<Vec<u8
     }
     request
         .body(request_body(step, captures)?)
-        .map_err(Issue::transport)
+        .map_err(|_| Issue::transport())
 }
 
 fn request_body(step: &Step, captures: &Captures) -> Result<Vec<u8>, Issue> {
@@ -607,15 +510,11 @@ fn request_body(step: &Step, captures: &Captures) -> Result<Vec<u8>, Issue> {
         }));
     };
     for (pointer, name) in &step.body_captures {
-        let value = captures
-            .get(name)
-            .ok_or_else(|| Issue::transport("missing captured value"))?;
-        let field = body
-            .pointer_mut(pointer)
-            .ok_or_else(|| Issue::transport("invalid body capture pointer"))?;
+        let value = captures.get(name).ok_or_else(Issue::transport)?;
+        let field = body.pointer_mut(pointer).ok_or_else(Issue::transport)?;
         *field = value.clone();
     }
-    serde_json::to_vec(&body).map_err(Issue::transport)
+    serde_json::to_vec(&body).map_err(|_| Issue::transport())
 }
 
 fn assert_body(step: &Step, body: &[u8], captured: &mut Captures) -> Result<(), Issue> {
@@ -623,46 +522,33 @@ fn assert_body(step: &Step, body: &[u8], captured: &mut Captures) -> Result<(), 
         return if body == expected.as_bytes() {
             Ok(())
         } else {
-            let mut issue = Issue::mismatch(
-                "HTTP response text differs",
-                expected,
-                "different response text",
-            );
-            issue.compared.as_mut().unwrap().safe.1 = SafeValue::bytes(Some(body.len()), false);
-            Err(issue)
+            Err(Issue::mismatch(
+                SafeValue::unknown(Some(expected)),
+                SafeValue::bytes(Some(body.len()), false),
+            ))
         };
     }
     let json: Value = serde_json::from_slice(body).map_err(|_| {
         if step.capture.is_some() {
-            Issue::transport("could not read created resource ID; cleanup may be required")
+            Issue::transport()
         } else {
-            Issue::mismatch("HTTP response body differs", "valid JSON", "invalid JSON")
+            Issue::mismatch(SafeValue::Redacted, SafeValue::Redacted)
         }
     })?;
     if let Some(capture) = &step.capture {
         let value = json
             .pointer(&capture.pointer)
             .filter(|value| step.direct || capture_segment(value).is_some())
-            .ok_or_else(|| {
-                Issue::transport("could not read created resource ID; cleanup may be required")
-            })?;
+            .ok_or_else(Issue::transport)?;
         captured.insert(capture.name.clone(), value.clone());
     }
     for (pointer, expected) in &step.json {
-        if json.pointer(pointer) != Some(expected) {
-            let actual = json.pointer(pointer);
-            let mut issue = Issue::mismatch(
-                format!("JSON differs at {pointer:?}"),
-                expected,
-                if actual.is_some() {
-                    "different JSON value"
-                } else {
-                    "missing value"
-                },
-            );
-            issue.compared.as_mut().unwrap().safe.1 =
-                SafeValue::unknown(actual.map(Value::to_string).as_deref());
-            return Err(issue);
+        let actual = json.pointer(pointer);
+        if actual != Some(expected) {
+            return Err(Issue::mismatch(
+                SafeValue::unknown(Some(&expected.to_string())),
+                SafeValue::unknown(actual.map(Value::to_string).as_deref()),
+            ));
         }
     }
     Ok(())

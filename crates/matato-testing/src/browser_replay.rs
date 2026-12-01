@@ -14,8 +14,8 @@ use crate::{
     runtime,
 };
 use playwright_rs::{
-    Browser, BrowserContextOptions, ClickOptions, FillOptions, GetByRoleOptions, GotoOptions,
-    LaunchOptions, Page, Playwright, ScreenshotOptions,
+    Browser, BrowserContextOptions, GetByRoleOptions, GotoOptions, LaunchOptions, Page, Playwright,
+    ScreenshotOptions,
     protocol::{ProxySettings, Viewport},
     server::{
         channel_owner::ChannelOwner,
@@ -244,9 +244,6 @@ impl Replay<'_> {
 
 impl Replay<'_> {
     fn fixture_unchanged(&self, evidence: &mut Evidence) -> bool {
-        if !self.suite.verified() {
-            return true;
-        }
         let start = Instant::now();
         let clean = prove(self.suite, self.binding);
         self.record(
@@ -390,14 +387,12 @@ impl Replay<'_> {
                 .await?;
             let gateway = Gateway {
                 origin: self.binding.origin().clone(),
-                get_only: self.suite.verified().then(|| {
-                    Arc::new(
-                        self.scenario
-                            .navigation_paths()
-                            .map(str::to_owned)
-                            .collect(),
-                    )
-                }),
+                paths: Arc::new(
+                    self.scenario
+                        .navigation_paths()
+                        .map(str::to_owned)
+                        .collect(),
+                ),
                 frame: page.main_frame().await?.guid().into(),
                 violated: violated.clone(),
                 requests: Arc::default(),
@@ -513,7 +508,6 @@ async fn cancelled() {
 }
 
 async fn action(page: &Page, origin: &Url, step: &Step) -> Result<(), Issue> {
-    let bound = step.timeout_ms as f64;
     let selector = match &step.action {
         Action::Navigate { path } => {
             let url = relative_url(origin, path).ok_or(TRANSPORT)?;
@@ -526,10 +520,7 @@ async fn action(page: &Page, origin: &Url, step: &Step) -> Result<(), Issue> {
         Action::AssertUrl { path } => {
             return assertion(relative_url(origin, path) == safe_page_url(origin, &page.url()));
         }
-        Action::Click { selector }
-        | Action::Fill { selector, .. }
-        | Action::AssertVisible { selector }
-        | Action::AssertText { selector, .. } => selector,
+        Action::AssertVisible { selector } | Action::AssertText { selector, .. } => selector,
     };
     let locator = match selector {
         Selector::TestId { test_id } => page.get_by_test_id(test_id),
@@ -538,27 +529,10 @@ async fn action(page: &Page, origin: &Url, step: &Step) -> Result<(), Issue> {
             Some(GetByRoleOptions::default().name(name).exact(true)),
         ),
     };
-    let count = locator.count().await.map_err(|_| TRANSPORT)?;
-    let is_assertion = matches!(
-        step.action,
-        Action::AssertVisible { .. } | Action::AssertText { .. }
-    );
-    if count != 1 {
-        return Err(if is_assertion {
-            MISMATCH
-        } else {
-            (StepStatus::Blocked, Diagnostic::PreconditionFailed)
-        });
+    if locator.count().await.map_err(|_| TRANSPORT)? != 1 {
+        return Err(MISMATCH);
     }
     match &step.action {
-        Action::Fill { value, .. } => locator
-            .fill(value, Some(FillOptions::builder().timeout(bound).build()))
-            .await
-            .map_err(|_| TRANSPORT),
-        Action::Click { .. } => locator
-            .click(Some(ClickOptions::builder().timeout(bound).build()))
-            .await
-            .map_err(|_| TRANSPORT),
         Action::AssertVisible { .. } => {
             assertion(locator.is_visible().await.map_err(|_| TRANSPORT)?)
         }
@@ -615,8 +589,6 @@ async fn capture(
 fn evidence_action(action: &Action) -> BrowserAction {
     match action {
         Action::Navigate { .. } => BrowserAction::Navigate,
-        Action::Fill { .. } => BrowserAction::Fill,
-        Action::Click { .. } => BrowserAction::Click,
         Action::AssertVisible { .. } => BrowserAction::AssertVisible,
         Action::AssertText { .. } => BrowserAction::AssertText,
         Action::AssertUrl { .. } => BrowserAction::AssertUrl,

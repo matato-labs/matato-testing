@@ -243,8 +243,6 @@ pub struct CommandEvidence {
 #[derive(Clone, Copy, Debug)]
 pub enum BrowserAction {
     Navigate,
-    Fill,
-    Click,
     AssertVisible,
     AssertText,
     AssertUrl,

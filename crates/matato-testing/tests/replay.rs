@@ -1,10 +1,9 @@
 #![cfg(unix)]
 
 use matato_testing::{
-    contract::{CommandSpec, RuntimeProfile, Scenario, Status, load},
+    contract::{CommandSpec, Scenario, Status},
     replay,
 };
-use serde_json::json;
 use std::{fs, path::Path, process::Command};
 
 const RECIPE: &str = "recipes/replay.sh";
@@ -30,55 +29,34 @@ fn disposable() -> tempfile::TempDir {
 }
 
 #[test]
-fn replays_selected_saved_commands_with_independent_fixtures() {
+fn replays_commands_with_independent_fixtures() {
     let root = disposable();
-    let config = root.path().join(".matato-testing");
-    let suite = config.join("suites/checkout");
-    fs::create_dir_all(&suite).unwrap();
-    let command =
-        |args| json!({"program": RECIPE, "args": args, "cwd": "work", "timeout_ms": 5000});
-    fs::write(
-        config.join("project.json"),
-        json!({"version": 1, "profiles": [{"id": "local", "runtime": {
-            "kind": "external", "target": TARGET, "readiness": command(Vec::<&str>::new())
-        }}]})
-        .to_string(),
-    )
-    .unwrap();
-    let scenarios = [
+    let work = root.path().join("work");
+    let saved = [
         ("payment-declined", "fail"),
         ("fixture-unavailable", "blocked"),
         ("order-placed", "pass"),
-    ];
-    fs::write(
-        suite.join("suite.json"),
-        json!({"version": 1, "id": "checkout", "scenarios": scenarios.map(|(id, mode)| json!({
-            "id": id, "replay": command(vec![id, mode, "literal $HOME; echo split", ""])
-        }))})
-        .to_string(),
-    )
-    .unwrap();
-    fs::write(
-        suite.join("plan.md"),
-        "## Scenario: order-placed\n## Scenario: fixture-unavailable\n## Scenario: payment-declined\n",
-    )
-    .unwrap();
-
-    let loaded = load(root.path(), "checkout", "local").unwrap();
-    let RuntimeProfile::External { target, .. } = &loaded.profile else {
-        panic!("expected local external fixture profile");
-    };
-    let saved = &loaded.suite.scenarios;
-    let work = root.path().join("work");
+    ]
+    .map(|(id, mode)| Scenario {
+        id: id.into(),
+        replay: CommandSpec {
+            program: root.path().join(RECIPE),
+            args: [id, mode, "literal $HOME; echo split", ""]
+                .map(str::to_owned)
+                .into(),
+            cwd: work.clone(),
+            timeout_ms: 5000,
+        },
+    });
     assert!(!work.join("invocations").exists());
 
     // Run the last scenario alone, then exercise the full sequence on the same target.
-    assert_eq!(replay::run(&saved[2], target, RUN_ID).status, Status::Pass);
+    assert_eq!(replay::run(&saved[2], TARGET, RUN_ID).status, Status::Pass);
     for (scenario, status) in saved
         .iter()
         .zip([Status::Fail, Status::Blocked, Status::Pass])
     {
-        let result = replay::run(scenario, target, RUN_ID);
+        let result = replay::run(scenario, TARGET, RUN_ID);
         assert_eq!(result.scenario_id, scenario.id);
         assert_eq!(result.status, status, "{result:?}");
         assert!(!work.join("owned-fixture").exists(), "{result:?}");

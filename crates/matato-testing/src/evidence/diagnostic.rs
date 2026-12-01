@@ -3,8 +3,6 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Diagnostic {
     InvalidManifest,
-    ApprovalRequired,
-    InvalidApproval,
     VerificationRequired,
     InvalidVerification,
     UnsupportedCandidate,
@@ -43,8 +41,6 @@ impl Diagnostic {
     fn preflight_message(self) -> Option<&'static str> {
         Some(match self {
             Self::InvalidManifest => "invalid or unsupported suite manifest",
-            Self::ApprovalRequired => "suite approval required",
-            Self::InvalidApproval => "invalid or mismatched suite approval",
             Self::VerificationRequired => "suite verification evidence required",
             Self::InvalidVerification => "invalid or mismatched suite verification",
             Self::UnsupportedCandidate => {

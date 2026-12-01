@@ -34,7 +34,7 @@ mod platform;
 
 #[cfg(not(target_os = "linux"))]
 mod platform {
-    use super::{CommandEvidence, CommandOutput, CommandSpec, ProcessPolicy};
+    use super::{CommandEvidence, CommandOutput, CommandSpec};
 
     pub(super) const UNSUPPORTED: &str = "runtime supervision requires Linux";
 
@@ -42,17 +42,11 @@ mod platform {
         _: &CommandSpec,
         _: &str,
         _: &str,
-        _: ProcessPolicy,
+        _: bool,
         _: Option<&mut Option<CommandEvidence>>,
     ) -> Result<CommandOutput, String> {
         Err(UNSUPPORTED.into())
     }
-}
-
-#[derive(Clone, Copy)]
-struct ProcessPolicy {
-    cancellable: bool,
-    clear_env: bool,
 }
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
@@ -86,35 +80,16 @@ pub struct CommandOutput {
 /// Execute a resolved command. Stderr goes directly to the caller's stderr.
 /// Nonzero exit codes remain distinct from supervision errors.
 pub fn execute(command: &CommandSpec, target: &str, run_id: &str) -> Result<CommandOutput, String> {
-    platform::execute(
-        command,
-        target,
-        run_id,
-        ProcessPolicy {
-            cancellable: true,
-            clear_env: false,
-        },
-        None,
-    )
+    platform::execute(command, target, run_id, true, None)
 }
 
 pub(crate) fn execute_observed(
     command: &CommandSpec,
     target: &str,
     run_id: &str,
-    clear_env: bool,
 ) -> (Result<CommandOutput, String>, Option<CommandEvidence>) {
     let mut observation = None;
-    let output = platform::execute(
-        command,
-        target,
-        run_id,
-        ProcessPolicy {
-            cancellable: true,
-            clear_env,
-        },
-        Some(&mut observation),
-    );
+    let output = platform::execute(command, target, run_id, true, Some(&mut observation));
     (output, observation)
 }
 
@@ -145,7 +120,6 @@ pub struct Runtime<'a> {
     run_id: &'a str,
     attempted: bool,
     quiet: bool,
-    clear_env: bool,
     #[cfg(target_os = "linux")]
     lease: Option<std::fs::File>,
 }
@@ -157,15 +131,9 @@ impl<'a> Runtime<'a> {
             run_id,
             attempted: false,
             quiet: false,
-            clear_env: false,
             #[cfg(target_os = "linux")]
             lease: None,
         }
-    }
-
-    pub(crate) fn with_empty_environment(mut self, clear_env: bool) -> Self {
-        self.clear_env = clear_env;
-        self
     }
 
     pub fn prepare(&mut self) -> Result<(), String> {
@@ -193,30 +161,23 @@ impl<'a> Runtime<'a> {
         if is_cancelled() {
             return Err("runtime preparation cancelled".into());
         }
-        match self.profile {
-            RuntimeProfile::External { target, readiness } => {
-                self.lifecycle("readiness", readiness, target, true, evidence.as_mut())
+        let RuntimeProfile::Managed {
+            target,
+            start,
+            readiness,
+            ..
+        } = self.profile;
+        self.acquire(start)?;
+        if let Err(error) = self.lifecycle("start", start, target, true, evidence.as_mut()) {
+            if let Some(evidence) = evidence {
+                evidence.sink.record(StepEvidence::not_run(
+                    StepKey::new(evidence.suite_id, "runtime", "readiness"),
+                    Phase::Setup,
+                ));
             }
-            RuntimeProfile::Managed {
-                target,
-                start,
-                readiness,
-                ..
-            } => {
-                self.acquire(start)?;
-                if let Err(error) = self.lifecycle("start", start, target, true, evidence.as_mut())
-                {
-                    if let Some(evidence) = evidence {
-                        evidence.sink.record(StepEvidence::not_run(
-                            StepKey::new(evidence.suite_id, "runtime", "readiness"),
-                            Phase::Setup,
-                        ));
-                    }
-                    return Err(error);
-                }
-                self.lifecycle("readiness", readiness, target, true, evidence.as_mut())
-            }
+            return Err(error);
         }
+        self.lifecycle("readiness", readiness, target, true, evidence.as_mut())
     }
 
     fn acquire(&mut self, start: &CommandSpec) -> Result<(), String> {
@@ -252,16 +213,7 @@ impl<'a> Runtime<'a> {
         let started = Instant::now();
         let mut observation = None;
         let capture = (self.quiet || evidence.is_some()).then_some(&mut observation);
-        let output = platform::execute(
-            command,
-            target,
-            self.run_id,
-            ProcessPolicy {
-                cancellable,
-                clear_env: self.clear_env,
-            },
-            capture,
-        );
+        let output = platform::execute(command, target, self.run_id, cancellable, capture);
         if let Some(evidence) = evidence {
             let passed = matches!(&output, Ok(output) if output.exit_code == Some(0));
             let failure = if cancellable {
@@ -342,9 +294,8 @@ impl<'a> Runtime<'a> {
         let _ = evidence.as_mut();
 
         #[cfg(target_os = "linux")]
-        if let Some(_lease) = self.lease.take()
-            && let RuntimeProfile::Managed { target, stop, .. } = self.profile
-        {
+        if let Some(_lease) = self.lease.take() {
+            let RuntimeProfile::Managed { target, stop, .. } = self.profile;
             return self.lifecycle("stop", stop, target, false, evidence.as_mut());
         }
         Ok(())

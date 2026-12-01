@@ -131,12 +131,7 @@ fn command_capture_preserves_verified_verdicts_and_distinguishes_process_errors(
 fn managed_runtime_cleans_up_after_failed_readiness() {
     let root = tempfile::tempdir().unwrap();
     let mut evidence = Evidence::open(root.path(), ID).unwrap();
-    let program = root.path().join("recipe.sh");
-    fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/replay/recipe.sh"),
-        &program,
-    )
-    .unwrap();
+    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/replay/recipe.sh");
     let command = |mode: &str| CommandSpec {
         program: program.clone(),
         args: vec!["runtime".into(), mode.into()],
