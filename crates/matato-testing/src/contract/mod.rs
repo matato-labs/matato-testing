@@ -1,4 +1,5 @@
 pub mod browser;
+mod catalog;
 mod command;
 pub mod http;
 mod load;
@@ -15,6 +16,8 @@ use std::{
     process::{Command, Output},
 };
 
+pub use catalog::Selection;
+pub(crate) use catalog::{lookup, suite_dir};
 pub(crate) use load::{
     Binding, Inputs, Kind, normalized, preflight, saved_identity, validate_candidate,
     verified_candidate,
@@ -81,12 +84,6 @@ pub struct LoadedSuite {
     pub profile_id: String,
     pub profile: RuntimeProfile,
     pub suite: Suite,
-}
-
-const SUITES: &str = ".matato-testing/suites";
-
-pub(crate) fn suite_dir(id: &str) -> String {
-    format!("{SUITES}/{id}")
 }
 
 pub(crate) fn nonce() -> Result<String, &'static str> {
@@ -186,36 +183,6 @@ fn manifest_parts(
     Ok((h.version, kind, scenarios))
 }
 
-pub(crate) fn discover(root: &Path) -> Result<Vec<String>, &'static str> {
-    let path = match load::real_path(root, SUITES, true) {
-        Ok(path) => path,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(_) => return Err("cannot read suite directory"),
-    };
-    let mut ids = Vec::new();
-    for entry in fs::read_dir(path).map_err(|_| "cannot read suite directory")? {
-        let entry = entry.map_err(|_| "cannot read suite entry")?;
-        let Ok(id) = entry.file_name().into_string() else {
-            continue;
-        };
-        if validate_id(&id).is_err()
-            || !entry
-                .file_type()
-                .map_err(|_| "cannot inspect suite entry")?
-                .is_dir()
-        {
-            continue;
-        }
-        match fs::symlink_metadata(entry.path().join("suite.json")) {
-            Ok(_) => ids.push(id),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            Err(_) => ids.push(id),
-        }
-    }
-    ids.sort_unstable();
-    Ok(ids)
-}
-
 pub enum Selector {
     All,
     Id(String),
@@ -234,61 +201,6 @@ impl Selector {
         match self {
             Self::All => "*",
             Self::Id(id) => id,
-        }
-    }
-}
-
-pub struct Selection {
-    pub suite: String,
-    pub scenario: Option<String>,
-}
-
-pub(crate) fn lookup(root: &Path, selector: &Selector) -> Result<Vec<Selection>, &'static str> {
-    if let Selector::Id(id) = selector {
-        if validate_id(id).is_err() {
-            return Err("invalid selector ID");
-        }
-        // An explicit directory, even with no readable manifest, wins.
-        let exact = match load::real_path(root, SUITES, true) {
-            Ok(parent) => match fs::symlink_metadata(parent.join(id)) {
-                Ok(meta) => meta.is_dir() || meta.is_symlink(),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-                Err(_) => return Err("cannot inspect selected suite directory"),
-            },
-            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-            Err(_) => return Err("cannot inspect suite directory"),
-        };
-        if exact {
-            return Ok(vec![Selection {
-                suite: id.clone(),
-                scenario: None,
-            }]);
-        }
-    }
-    let ids = discover(root)?;
-    match selector {
-        Selector::All => Ok(ids
-            .into_iter()
-            .map(|suite| Selection {
-                suite,
-                scenario: None,
-            })
-            .collect()),
-        Selector::Id(id) => {
-            let mut hits = ids.into_iter().filter(|suite| {
-                load::manifest(root, suite)
-                    .ok()
-                    .and_then(|b| identity(&b, suite).ok())
-                    .is_some_and(|h| h.scenarios.contains(id))
-            });
-            let suite = hits.next().ok_or("unknown suite or scenario ID")?;
-            if hits.next().is_some() {
-                return Err("ambiguous scenario ID");
-            }
-            Ok(vec![Selection {
-                suite,
-                scenario: Some(id.clone()),
-            }])
         }
     }
 }

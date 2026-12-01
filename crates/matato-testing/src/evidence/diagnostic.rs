@@ -58,7 +58,7 @@ impl Diagnostic {
             Self::ExcludedNoBinding => "excluded: no binding for this format",
             Self::NoEligibleSuites => "no eligible suites",
             Self::UnknownSelector => "unknown suite or scenario ID",
-            Self::AmbiguousSelector => "ambiguous scenario ID",
+            Self::AmbiguousSelector => "ambiguous suite or scenario ID",
             _ => return None,
         })
     }

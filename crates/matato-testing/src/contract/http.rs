@@ -1,4 +1,5 @@
 use super::{MAX_TIMEOUT_MS, validate_id};
+use crate::parallel::RunMode;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,10 +73,13 @@ pub struct Step {
     #[serde(default)]
     pub body_captures: BTreeMap<String, String>,
     pub poll: Option<Poll>,
+    pub(crate) repeat: Option<Repeat>,
     #[serde(skip)]
     pub(crate) direct: bool,
     pub status: u16,
     pub text: Option<String>,
+    #[serde(default, deserialize_with = "json_body")]
+    pub expect_body: Option<Value>,
     #[serde(default)]
     pub json: BTreeMap<String, Value>,
     pub capture: Option<Capture>,
@@ -83,6 +87,16 @@ pub struct Step {
     pub precondition: bool,
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
+}
+
+const MAX_REPEAT: usize = 100;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Repeat {
+    pub count: usize,
+    #[serde(default)]
+    pub mode: RunMode,
 }
 
 #[derive(Deserialize)]
@@ -204,7 +218,7 @@ impl Step {
 
     fn validate_cleanup(&self) -> Result<(), String> {
         let invalid = if self.direct {
-            self.poll.is_some()
+            self.poll.is_some() || self.repeat.is_some()
         } else {
             self.method != Method::DELETE || !self.segments().any(|part| variable(part).is_some())
         };
@@ -228,7 +242,9 @@ impl Step {
         {
             return Err("preconditions must use GET without a body".into());
         }
-        if self.text.is_some() && (!self.json.is_empty() || self.capture.is_some()) {
+        if self.text.is_some()
+            && (!self.json.is_empty() || self.expect_body.is_some() || self.capture.is_some())
+        {
             return Err("text cannot be combined with JSON checks or a capture".into());
         }
         if !self
@@ -274,6 +290,13 @@ impl Step {
     }
 
     fn validate_options(&self, captures: &BTreeSet<&str>) -> Result<(), String> {
+        if let Some(repeat) = &self.repeat
+            && (!(1..=MAX_REPEAT).contains(&repeat.count)
+                || self.capture.is_some()
+                || self.poll.is_some())
+        {
+            return Err("repeat requires count 1–100 and cannot use capture or poll".into());
+        }
         let bodies = [
             self.body.is_some(),
             self.body_text.is_some(),
@@ -320,6 +343,8 @@ impl Step {
             && self.body_bytes.is_none()
             && self.body_captures.is_empty()
             && self.poll.is_none()
+            && self.repeat.is_none()
+            && self.expect_body.is_none()
     }
 
     fn valid_capture(&self, capture: &Capture) -> bool {

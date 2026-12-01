@@ -1,7 +1,16 @@
 # HTTP suites
 
-1. Save one `suite.json` at `.matato-testing/suites/<suite-id>/suite.json`. Match the directory ID. Use `version: 5`, `kind: "http"`, and an explicit `base_url`.
-2. Run `matato-testing execute job-check` from the project Git root. No fixture policy, wrapper, or receipt is required. Only run trusted configs: requests can alter the target.
+1. Save one `suite.json` per scenario at `.matato-testing/scenarios/<scenario-id>/suite.json`. Set both the top-level `id` and the single scenario's `id` to the directory name. Use `version: 5`, `kind: "http"`, and an explicit `base_url`.
+2. Run `matato-testing execute publish-and-poll` from the project Git root, or `matato-testing execute '*'` to run all saved scenarios and suites. No fixture policy, wrapper, or receipt is required. Only run trusted configs: requests can alter the target.
+
+```text
+.matato-testing/
+└── scenarios/
+    ├── publish-and-poll/suite.json
+    └── read-job/suite.json
+```
+
+Existing `.matato-testing/suites/<suite-id>/suite.json` files still work and can contain multiple scenarios. Do not reuse a directory ID across both locations.
 
 This example publishes a job, captures its ID, and polls for the result. Use endpoints and test data from your application.
 
@@ -9,7 +18,7 @@ This example publishes a job, captures its ID, and polls for the result. Use end
 {
   "version": 5,
   "kind": "http",
-  "id": "job-check",
+  "id": "publish-and-poll",
   "base_url": "http://127.0.0.1:18765",
   "scenarios": [{
     "id": "publish-and-poll",
@@ -32,7 +41,7 @@ This example publishes a job, captures its ID, and polls for the result. Use end
         "body": {"id": null},
         "body_captures": {"/id": "job"},
         "status": 200,
-        "json": {"/state": "done", "/result": "hello"},
+        "expect_body": {"state": "done", "result": "hello", "updated_at": "{{string}}"},
         "poll": {"timeout_ms": 5000, "interval_ms": 100}
       }
     ]
@@ -52,10 +61,29 @@ Use a short `description` on each scenario and step. The string is optional for 
 | `body`, `body_text`, `body_bytes` | One JSON value, text string, or array of bytes. JSON defaults to `application/json` unless you set the header. |
 | `capture`, `body_captures` | Read a JSON Pointer from a successful response. Insert earlier captures into existing JSON body fields by pointer. Captures are scenario-local. |
 | `text` or `json` | Assert exact response text or values at JSON Pointers. The empty pointer selects the whole response. A missing value does not match `null`. |
+| `expect_body` | Assert the whole JSON response against a template. Do not combine with `text`. |
+| `repeat` | Run the HTTP request a fixed number of times, sequentially or in parallel. |
 | `timeout_ms`, `poll` | Request timeout defaults to 5000 ms. Poll repeats only on assertion mismatch until its deadline. Use it only on operations safe to repeat. Transport errors do not retry. |
 | `precondition` | Report an assertion mismatch as blocked rather than failed. |
 
 The runner follows scenario and step order. An optional scenario-level `cleanup` request runs after the scenario; it requires any captures it references. The report shows the last poll exchange. Checked response bodies are limited to 1 MiB. The client verifies TLS and does not follow redirects or use a proxy.
+
+## Response templates and repetition
+
+```json
+{
+  "id": "read-job",
+  "method": "GET",
+  "path": "/jobs/latest",
+  "status": 200,
+  "expect_body": {"state": "done", "updated_at": "{{string}}", "attempts": "{{number}}"},
+  "repeat": {"count": 5, "mode": "parallel"}
+}
+```
+
+A template matches exact object keys, array lengths and order, and literal values. Use `{{string}}`, `{{number}}`, or `{{boolean}}` as an entire value to match that JSON type. For example, `{{string}}` accepts a dynamic timestamp string without checking its format. Use `{{any}}` for any present value, including `null`. A missing field never matches. Use `json` for JSON Pointer checks or to compare a placeholder string literally. Reports redact response bodies.
+
+Set `repeat.count` from 1 to 100. Set `mode` to `"parallel"` to start the requests together or `"sequential"` to wait for each response before starting the next. The default is sequential. Each response must pass the same checks. The runner finishes the iterations before it moves to the next step or to cleanup. The verbose trace lists each iteration. A repeated step cannot use `poll` or produce a `capture`. It can read earlier captures. Cleanup requests and WebSocket steps cannot repeat.
 
 ## WebSocket steps
 
