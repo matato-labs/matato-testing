@@ -32,7 +32,10 @@ fn render(
         Phase::Replay => "replay",
         Phase::Cleanup => "cleanup",
     };
-    let step_id = label(&key.step_id);
+    let mut step_id = label(&key.step_id);
+    if let Some(iteration) = key.iteration {
+        let _ = write!(step_id, " [iteration {iteration}]");
+    }
     let name = if step_id_only {
         step_id
     } else {

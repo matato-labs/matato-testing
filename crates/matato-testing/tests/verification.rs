@@ -331,22 +331,21 @@ fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
     listener.set_nonblocking(true).unwrap();
     let project = Project::new(&listener);
     fs::remove_file(project.path("fixture.json")).unwrap();
-    let suite = json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
-    "scenarios":[{"id":"publish-and-poll","steps":[
+    let suite = json!({"version":5,"kind":"http","id":"publish-and-poll","base_url":project.url,
+    "scenarios":[{"id":"publish-and-poll","description":"A job returns its original value.","steps":[
         {"id":"publish","method":"POST","path":"/publish","query":[["tag","one"],["tag","two"]],
             "headers":[["Authorization","Bearer test-only-secret"]],"body":{"value":"widget"},
             "status":202,"capture":{"name":"job","pointer":"/id"}},
         {"id":"poll","method":"POST","url":format!("{}poll?view=full",project.url),
             "body":{"job_id":null},"body_captures":{"/job_id":"job"},"status":200,
-            "json":{"/state":"done","/result":"widget"},"poll":{"timeout_ms":2000,"interval_ms":25}},
+            "expect_body":{"state":"done","result":"widget","updated_at":"{{string}}"},
+            "poll":{"timeout_ms":2000,"interval_ms":25}},
         {"id":"options","method":"OPTIONS","path":"/jobs/{job}","status":204}
     ]}]});
-    fs::create_dir_all(project.path(SUITE)).unwrap();
-    fs::write(
-        project.path(&format!("{SUITE}/suite.json")),
-        suite.to_string(),
-    )
-    .unwrap();
+    let manifest = save_scenario(&project, &suite);
+    let review = project.cli(&["describe", "publish-and-poll"]);
+    assert!(review.status.success(), "{review:?}");
+    assert!(String::from_utf8_lossy(&review.stdout).contains("A job returns its original value."));
     let server = thread::spawn(move || {
         for (request, expected, status, response) in [
             (
@@ -365,7 +364,7 @@ fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
                 "POST /poll?view=full",
                 Some(json!({"job_id":42})),
                 200,
-                r#"{"state":"done","result":"widget"}"#,
+                r#"{"state":"done","result":"widget","updated_at":"2026-03-19T10:15:00Z"}"#,
             ),
             ("OPTIONS /jobs/42", None, 204, ""),
         ] {
@@ -386,8 +385,144 @@ fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
     let (_, report) = read_report(project.cli(&["execute", "*", "--verbose"]), 0);
     assert!(report.contains("Scenario publish-and-poll: pass"));
     assert!(!report.contains("test-only-secret"));
-    assert_eq!(fs::read_dir(project.path(SUITE)).unwrap().count(), 1);
+    assert_eq!(fs::read_to_string(manifest).unwrap(), suite.to_string());
     server.join().unwrap();
+}
+
+fn save_scenario(project: &Project, suite: &Value) -> PathBuf {
+    let id = suite["id"].as_str().unwrap();
+    let dir = project.path(&format!(".matato-testing/scenarios/{id}"));
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = dir.join("suite.json");
+    fs::write(&manifest, suite.to_string()).unwrap();
+    manifest
+}
+
+#[test]
+fn parallel_suites_overlap_and_check_every_http_iteration() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    other.set_nonblocking(true).unwrap();
+    let project = Project::new(&listener);
+    save_scenario(
+        &project,
+        &json!({
+            "version":5,"kind":"http","id":"a-repeat","base_url":project.url,
+            "scenarios":[{"id":"a-repeat","steps":[
+                {"id":"read","method":"GET","path":"/jobs","status":200,"repeat":{"count":3,"mode":"parallel"},
+                    "expect_body":{"jobs":[{"state":"done","updated_at":"{{string}}"}]}},
+                {"id":"after","method":"GET","path":"/after","status":200}
+            ]}]
+        }),
+    );
+    save_scenario(
+        &project,
+        &json!({
+            "version":5,"kind":"http","id":"b-ready","base_url":format!("http://{}", other.local_addr().unwrap()),
+            "scenarios":[{"id":"b-ready","steps":[{"id":"ready","method":"GET","path":"/ready","status":204}]}]
+        }),
+    );
+    let server = thread::spawn(move || {
+        let streams: Vec<_> = (0..3)
+            .map(|_| accept_request(&listener, "GET /jobs"))
+            .collect();
+        let mut ready = accept_request(&other, "GET /ready");
+        ready
+            .write_all(b"HTTP/1.1 204 Fixture\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        for (mut stream, body) in streams.into_iter().zip([
+            r#"{"jobs":[{"state":"done","updated_at":"t1"}]}"#,
+            r#"{"jobs":[{"state":"done","updated_at":42}]}"#,
+            r#"{"jobs":[{"state":"done","updated_at":"t2"}]}"#,
+        ]) {
+            write!(
+                stream,
+                "HTTP/1.1 200 Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        listener
+    });
+    let (path, report) = read_report(
+        project.cli(&["execute", "*", "--suite-mode", "parallel", "--verbose"]),
+        1,
+    );
+    let latest: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(latest["suites"][0]["id"], "a-repeat");
+    assert_eq!(latest["suites"][0]["scenarios"][0]["failing_step"], "read");
+    assert_eq!(latest["suites"][1]["scenarios"][0]["status"], "pass");
+    assert_eq!(
+        report
+            .matches("Step a-repeat/a-repeat/read [iteration ")
+            .count(),
+        3
+    );
+    assert_eq!(report.matches("(replay): fail").count(), 1);
+    assert!(report.contains("Step a-repeat/a-repeat/after (replay): not_run"));
+    unreachable_before_replay(server.join().unwrap());
+}
+
+#[test]
+fn sequential_suites_and_iterations_wait_for_each_response() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let project = Project::new(&listener);
+    for (id, step) in [
+        (
+            "a-check",
+            json!({"id":"read","method":"GET","path":"/check","status":200,"expect_body":null,
+            "repeat":{"count":2}}),
+        ),
+        (
+            "b-finish",
+            json!({"id":"finish","method":"GET","path":"/finish","status":204}),
+        ),
+    ] {
+        save_scenario(
+            &project,
+            &json!({"version":5,"kind":"http","id":id,"base_url":project.url,
+            "scenarios":[{"id":id,"steps":[step]}]}),
+        );
+    }
+    let probe = listener.try_clone().unwrap();
+    let server = fixture(
+        listener,
+        vec![
+            Exchange("GET /check", 200, "null"),
+            Exchange("GET /check", 200, "null"),
+            Exchange("GET /finish", 204, ""),
+        ],
+        move |index| {
+            if index == 0 {
+                thread::sleep(Duration::from_millis(100));
+                assert_eq!(probe.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+            }
+        },
+    );
+    let (_, report) = read_report(
+        project.cli(&["execute", "*", "--suite-mode", "sequential", "--verbose"]),
+        0,
+    );
+    assert!(report.contains("Step a-check/a-check/read [iteration 2] (replay): pass"));
+    server.join().unwrap();
+}
+
+#[test]
+fn invalid_scenario_layout_or_repeat_does_not_send_requests() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let project = Project::new(&listener);
+    let mut suite = json!({"version":5,"kind":"http","id":"work","base_url":project.url,
+        "scenarios":[{"id":"wrong","steps":[{"id":"read","method":"GET","path":"/work","status":200}]}]});
+    let path = save_scenario(&project, &suite);
+    let (_, report) = read_report(project.cli(&["execute", "work"]), 2);
+    assert!(report.contains("invalid or unsupported suite manifest"));
+    suite["scenarios"][0]["id"] = json!("work");
+    suite["scenarios"][0]["steps"][0]["repeat"] = json!({"count":101,"mode":"parallel"});
+    save_scenario(&project, &suite);
+    read_report(project.cli(&["execute", "work"]), 2);
+    unreachable_before_replay(listener);
+    assert_eq!(fs::read_to_string(path).unwrap(), suite.to_string());
 }
 
 #[test]

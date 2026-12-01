@@ -1,15 +1,18 @@
 //! Select saved work, dispatch deterministic adapters and finalize local reports.
 
-pub use crate::contract::{Bindings, Resolved, Selection, Selector};
 use crate::{
     contract::{self, Cleanup, LoadedSuite, RuntimeProfile, Status},
     evidence::{
         Diagnostic, Evidence, Phase, SafeLabel, SafeScenarioResult, StepEvidence, StepKey,
         StepStatus, SuiteOutcome,
     },
-    http_replay, replay,
+    http_replay, parallel, replay,
     report::{self, BindingLabel, RunSummary, SuiteRow},
     runtime::{self, Runtime},
+};
+pub use crate::{
+    contract::{Bindings, Resolved, Selection, Selector},
+    parallel::RunMode,
 };
 use std::{
     path::{Path, PathBuf},
@@ -50,35 +53,68 @@ impl Execution {
         &self,
         mut dispatch: impl FnMut(Resolved, &str) -> Observed<T>,
     ) -> Result<Schedule<'_, T>, &'static str> {
+        self.schedule(|selection, wildcard| {
+            selection
+                .iter()
+                .map(|item| self.run_row(item, wildcard, &mut dispatch))
+                .collect()
+        })
+    }
+
+    fn execute_parallel(
+        &self,
+        evidence: &mut Evidence,
+    ) -> Result<Schedule<'_, (BindingLabel, SuiteOutcome)>, &'static str> {
+        const SUITE_WORKERS: usize = 8;
+        self.schedule(|selection, wildcard| {
+            let mut rows = Vec::with_capacity(selection.len());
+            for batch in selection.chunks(SUITE_WORKERS) {
+                let results = parallel::map(batch, |item| {
+                    let mut local = Evidence::transient(&self.run_id);
+                    // Give each managed lifecycle a different ownership ID.
+                    let runtime_id = contract::nonce()?;
+                    let row = self.run_row(item, wildcard, |suite, _| {
+                        dispatch(suite, &runtime_id, &mut local)
+                    })?;
+                    Ok((row, local))
+                });
+                for (item, result) in batch.iter().zip(results) {
+                    match result {
+                        Ok(Ok((row, local))) => {
+                            merge_evidence(evidence, local);
+                            rows.push(row);
+                        }
+                        Ok(Err(error)) => return Err(error),
+                        Err(_) => rows.push(Row {
+                            selection: item,
+                            disposition: Disposition::Blocked("cannot start suite worker"),
+                            elapsed: None,
+                        }),
+                    }
+                }
+            }
+            Ok(rows)
+        })
+    }
+
+    fn schedule<'a, T>(
+        &'a self,
+        collect: impl FnOnce(&'a [Selection], bool) -> Result<Vec<Row<'a, T>>, &'static str>,
+    ) -> Result<Schedule<'a, T>, &'static str> {
         let selection = self.selection.as_ref().map_err(|error| *error)?;
         let wildcard = matches!(self.selector, Selector::All);
         #[cfg(target_os = "linux")]
         runtime::install_ctrl_c_handler().map_err(|_| "cannot install cancellation handler")?;
         let start = Instant::now();
-        let mut rows = Vec::with_capacity(selection.len());
-        let mut verdict = None;
-        for item in selection {
-            let started = Instant::now();
-            let disposition = self.run_selected(item, wildcard, &mut dispatch)?;
-            let status = match &disposition {
+        let rows = collect(selection, wildcard)?;
+        let verdict = rows
+            .iter()
+            .filter_map(|row| match &row.disposition {
                 Disposition::Observed(observation) => Some(observation.verdict),
                 Disposition::Blocked(_) | Disposition::NotRun => Some(Status::Blocked),
                 Disposition::Excluded(_) => None,
-            };
-            verdict = verdict
-                .into_iter()
-                .chain(status)
-                .max_by_key(|status| status.exit_code());
-            let elapsed = match &disposition {
-                Disposition::NotRun | Disposition::Excluded(_) => None,
-                _ => Some(started.elapsed()),
-            };
-            rows.push(Row {
-                selection: item,
-                disposition,
-                elapsed,
-            });
-        }
+            })
+            .max_by_key(|status| status.exit_code());
         let diagnostic = if runtime::is_cancelled() {
             Some("execution cancelled")
         } else if verdict.is_none() {
@@ -98,11 +134,30 @@ impl Execution {
         })
     }
 
+    fn run_row<'a, T>(
+        &self,
+        item: &'a Selection,
+        wildcard: bool,
+        dispatch: impl FnOnce(Resolved, &str) -> Observed<T>,
+    ) -> Result<Row<'a, T>, &'static str> {
+        let started = Instant::now();
+        let disposition = self.run_selected(item, wildcard, dispatch)?;
+        let elapsed = match &disposition {
+            Disposition::NotRun | Disposition::Excluded(_) => None,
+            _ => Some(started.elapsed()),
+        };
+        Ok(Row {
+            selection: item,
+            disposition,
+            elapsed,
+        })
+    }
+
     fn run_selected<T>(
         &self,
         item: &Selection,
         wildcard: bool,
-        dispatch: &mut impl FnMut(Resolved, &str) -> Observed<T>,
+        dispatch: impl FnOnce(Resolved, &str) -> Observed<T>,
     ) -> Result<Disposition<T>, &'static str> {
         if runtime::is_cancelled() {
             return Ok(Disposition::NotRun);
@@ -137,6 +192,17 @@ impl Execution {
             return Ok(Disposition::NotRun);
         }
         Ok(Disposition::Observed(dispatch(suite, &self.run_id)))
+    }
+}
+
+// Only normal replay uses parallel workers. Its evidence has no attachment storage.
+fn merge_evidence(evidence: &mut Evidence, local: Evidence) {
+    for step in local.steps {
+        evidence.record(step);
+    }
+    evidence.omitted = evidence.omitted.saturating_add(local.omitted);
+    if evidence.first_omitted_error.is_none() {
+        evidence.first_omitted_error = local.first_omitted_error;
     }
 }
 
@@ -194,19 +260,35 @@ pub fn run(request: ExecuteRequest) -> Result<Output, &'static str> {
 }
 
 pub fn run_with_terminal(request: ExecuteRequest, verbose: bool) -> Result<Output, &'static str> {
+    run_with_mode(request, verbose, RunMode::Sequential)
+}
+
+pub fn run_with_mode(
+    request: ExecuteRequest,
+    verbose: bool,
+    mode: RunMode,
+) -> Result<Output, &'static str> {
     let execution = Execution::open(request)?;
     run_report(
         &execution.root,
         &execution.run_id,
         execution.selector.label(),
         ReportKind::Latest { verbose },
-        |run, evidence| match execution.execute(|suite, run_id| dispatch(suite, run_id, evidence)) {
-            Ok(schedule) => {
-                run.verdict = schedule.verdict;
-                run.diagnostic = schedule.diagnostic.map(safe_diagnostic);
-                run.suites = schedule.rows.into_iter().map(suite_row).collect();
+        |run, evidence| {
+            let schedule = match mode {
+                RunMode::Sequential => {
+                    execution.execute(|suite, run_id| dispatch(suite, run_id, evidence))
+                }
+                RunMode::Parallel => execution.execute_parallel(evidence),
+            };
+            match schedule {
+                Ok(schedule) => {
+                    run.verdict = schedule.verdict;
+                    run.diagnostic = schedule.diagnostic.map(safe_diagnostic);
+                    run.suites = schedule.rows.into_iter().map(suite_row).collect();
+                }
+                Err(error) => run.runner_error = Some(safe_diagnostic(error)),
             }
-            Err(error) => run.runner_error = Some(safe_diagnostic(error)),
         },
     )
 }
@@ -356,9 +438,11 @@ fn safe_diagnostic(error: &'static str) -> Diagnostic {
     match error {
         "execution cancelled" => Diagnostic::Cancelled,
         "no eligible suites" => Diagnostic::NoEligibleSuites,
-        "ambiguous scenario ID" => Diagnostic::AmbiguousSelector,
+        "ambiguous scenario ID" | "ambiguous suite ID" => Diagnostic::AmbiguousSelector,
         "unknown suite or scenario ID" => Diagnostic::UnknownSelector,
-        "cannot install cancellation handler" => Diagnostic::SupervisionFailed,
+        "cannot install cancellation handler" | "cannot start suite worker" => {
+            Diagnostic::SupervisionFailed
+        }
         "missing or unsafe verification sidecar" => Diagnostic::VerificationRequired,
         _ if error.contains("verification") || error.contains("verified revision") => {
             Diagnostic::InvalidVerification

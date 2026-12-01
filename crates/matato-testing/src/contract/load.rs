@@ -1,7 +1,9 @@
 use super::{
-    Approval, CommandSpec, Identity, LoadedSuite, Project, Suite, check_candidate_tree,
-    covered_files, identity, is_hex_id, revision_digest, suite_dir, validate_id,
-    verification_digest, version::check_version,
+    Approval, CommandSpec, Identity, LoadedSuite, Project, Suite,
+    catalog::{self, Layout},
+    check_candidate_tree, covered_files, identity, is_hex_id, manifest_parts, revision_digest,
+    suite_dir, validate_id, verification_digest,
+    version::check_version,
 };
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -226,14 +228,23 @@ impl Binding {
     }
 }
 
-pub(super) fn manifest(root: &Path, id: &str) -> Result<Vec<u8>, &'static str> {
-    Inputs::saved(root)
-        .bytes(&format!("{}/suite.json", suite_dir(id)))
-        .map_err(|_| "manifest is not a readable regular file")
+pub(super) fn manifest(root: &Path, id: &str) -> Result<(Vec<u8>, Layout), &'static str> {
+    let invalid = "manifest is not a readable regular file";
+    let layout = catalog::locate(root, id)?.ok_or(invalid)?;
+    let bytes = Inputs::saved(root)
+        .bytes(&format!("{}/suite.json", layout.directory(id)))
+        .map_err(|_| invalid)?;
+    if layout == Layout::Scenario {
+        let (version, _, scenarios) = manifest_parts(&bytes, id)?;
+        if version != 5 || scenarios.len() != 1 || scenarios[0]["id"].as_str() != Some(id) {
+            return Err("scenario directory requires one matching version-5 HTTP scenario");
+        }
+    }
+    Ok((bytes, layout))
 }
 
 pub(crate) fn saved_identity(root: &Path, id: &str) -> Result<Identity, &'static str> {
-    let bytes = manifest(root, id)?;
+    let (bytes, _) = manifest(root, id)?;
     let h = identity(&bytes, id)?;
     match h.kind {
         Kind::Command => {
@@ -423,10 +434,10 @@ pub(crate) fn preflight(
     bindings: &Bindings,
 ) -> Result<Resolved, &'static str> {
     validate_id(id).map_err(|_| "invalid suite ID")?;
-    let bytes = manifest(root, id)?;
+    let (bytes, layout) = manifest(root, id)?;
     let h = identity(&bytes, id)?;
     if h.direct_http {
-        if !matches!(fs::symlink_metadata(root.join(suite_dir(id)).join(RECEIPT)),
+        if !matches!(fs::symlink_metadata(root.join(layout.directory(id)).join(RECEIPT)),
             Err(e) if e.kind() == io::ErrorKind::NotFound)
         {
             return Err("direct HTTP suites do not use a sidecar");

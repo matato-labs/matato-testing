@@ -46,7 +46,7 @@ fn execute(args: ExecuteArgs<'_>) -> Result<u8, &'static str> {
             fixture: args.fixture.map(str::to_owned),
         },
     };
-    let output = execution::run_with_terminal(request, args.verbose)?;
+    let output = execution::run_with_mode(request, args.verbose, args.mode)?;
     println!(
         "{}\n\n{}",
         output.summary.trim_end(),

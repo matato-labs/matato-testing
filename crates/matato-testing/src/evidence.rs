@@ -91,6 +91,7 @@ pub struct StepKey {
     pub suite_id: SafeLabel,
     pub scenario_id: SafeLabel,
     pub step_id: SafeLabel,
+    pub iteration: Option<usize>,
 }
 
 impl StepKey {
@@ -99,6 +100,7 @@ impl StepKey {
             suite_id: SafeLabel::id(suite_id),
             scenario_id: SafeLabel::id(scenario_id),
             step_id: SafeLabel::id(step_id),
+            iteration: None,
         }
     }
 }

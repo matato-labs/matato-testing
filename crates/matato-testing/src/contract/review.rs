@@ -28,7 +28,7 @@ pub(crate) fn read(root: &Path, id: &str) -> Result<Review, &'static str> {
     let selected = lookup(&root, &Selector::Id(id.into()))?
         .pop()
         .ok_or("unknown suite or scenario ID")?;
-    let bytes = load::manifest(&root, &selected.suite)?;
+    let (bytes, _) = load::manifest(&root, &selected.suite)?;
     let (_, kind, scenarios) = manifest_parts(&bytes, &selected.suite)?;
     let scenarios = scenarios
         .into_iter()

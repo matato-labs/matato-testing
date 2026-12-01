@@ -1,8 +1,10 @@
 //! Argument parsing only. The services own selection and replay.
 
+use matato_testing::execution::RunMode;
+
 pub const USAGE: &str = "Usage:
   matato-testing describe <suite-or-scenario-id>
-  matato-testing execute <id|'*'> [--profile <id>] [--url <base-url>] [--fixture <id>] [--verbose]";
+  matato-testing execute <id|'*'> [--profile <id>] [--url <base-url>] [--fixture <id>] [--suite-mode sequential|parallel] [--verbose]";
 
 pub enum Command<'a> {
     Help,
@@ -15,6 +17,7 @@ pub struct ExecuteArgs<'a> {
     pub profile: Option<&'a str>,
     pub url: Option<&'a str>,
     pub fixture: Option<&'a str>,
+    pub mode: RunMode,
     pub verbose: bool,
 }
 
@@ -33,6 +36,7 @@ fn execute<'a>(selector: &'a str, flags: &[&'a str]) -> Result<ExecuteArgs<'a>, 
     let mut profile = None;
     let mut url = None;
     let mut fixture = None;
+    let mut mode = None;
     let mut verbose = false;
     let mut flags = flags.iter().copied();
     while let Some(flag) = flags.next() {
@@ -46,6 +50,7 @@ fn execute<'a>(selector: &'a str, flags: &[&'a str]) -> Result<ExecuteArgs<'a>, 
             "--profile" => &mut profile,
             "--url" => &mut url,
             "--fixture" => &mut fixture,
+            "--suite-mode" => &mut mode,
             _ => return Err("unexpected execute argument; quote '*' to pass a literal wildcard"),
         };
         let invalid = "each execute option requires one nonempty value and can appear only once";
@@ -62,6 +67,11 @@ fn execute<'a>(selector: &'a str, flags: &[&'a str]) -> Result<ExecuteArgs<'a>, 
         profile,
         url,
         fixture,
+        mode: match mode {
+            None | Some("sequential") => RunMode::Sequential,
+            Some("parallel") => RunMode::Parallel,
+            _ => return Err("--suite-mode must be sequential or parallel"),
+        },
         verbose,
     })
 }

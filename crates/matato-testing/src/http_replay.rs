@@ -22,6 +22,7 @@ use ureq::{
 };
 use url::Url;
 
+mod repeat;
 mod socket;
 
 const BODY_LIMIT: u64 = 1024 * 1024;
@@ -153,6 +154,7 @@ fn fold_cleanup(cleanup: &mut Cleanup, outcome: &Outcome<'_>) {
 #[derive(Default)]
 struct Observation {
     attempted: bool,
+    capture: Option<Value>,
     request: Option<HttpRequest>,
     response: Option<HttpResponse>,
 }
@@ -172,7 +174,12 @@ fn run_scenario<'a>(
     let mut lost_id = None;
     for step in &scenario.steps {
         let id = step.id();
-        let precondition = matches!(step, ScenarioStep::Http(step) if step.precondition);
+        let http = match step {
+            ScenarioStep::Http(step) => Some(step.as_ref()),
+            ScenarioStep::Socket(_) => None,
+        };
+        let repeat = http.and_then(|step| step.repeat.as_ref().map(|repeat| (step, repeat)));
+        let precondition = http.is_some_and(|step| step.precondition);
         let phase = if precondition {
             Phase::Setup
         } else {
@@ -187,7 +194,12 @@ fn run_scenario<'a>(
                     StepStatus::Blocked,
                 ));
             }
-            evidence.record(StepEvidence::not_run(key, phase));
+            repeat::not_run(evidence, key, phase, repeat.map(|(_, repeat)| repeat));
+            continue;
+        }
+        if let Some(request) = repeat {
+            outcome.replay = repeat::run(request, target, &captured, (key, phase), evidence)
+                .map(|(issue, status)| (id, issue, status));
             continue;
         }
         let started = Instant::now();
@@ -378,14 +390,30 @@ fn execute(
     let timeout = Duration::from_millis(step.timeout_ms);
     let result = match &step.poll {
         Some(poll) => poll_until(step, target, captured, observation, poll),
-        None => execute_inner(step, target, captured, observation, timeout),
+        None => execute_capturing(step, target, captured, observation, timeout),
     };
-    result.map_err(|mut issue| {
-        if step.precondition && issue.compared.is_some() {
-            issue.diagnostic = Diagnostic::PreconditionFailed;
-        }
-        issue
-    })
+    result.map_err(|issue| precondition_issue(step, issue))
+}
+
+fn precondition_issue(step: &Step, mut issue: Issue) -> Issue {
+    if step.precondition && issue.compared.is_some() {
+        issue.diagnostic = Diagnostic::PreconditionFailed;
+    }
+    issue
+}
+
+fn execute_capturing(
+    step: &Step,
+    target: &Url,
+    captured: &mut Captures,
+    observation: &mut Observation,
+    timeout: Duration,
+) -> Result<(), Issue> {
+    let result = execute_inner(step, target, captured, observation, timeout);
+    if let (Some(capture), Some(value)) = (&step.capture, observation.capture.take()) {
+        captured.insert(capture.name.clone(), value);
+    }
+    result
 }
 
 fn poll_until(
@@ -401,7 +429,7 @@ fn poll_until(
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         *observation = Observation::default();
-        let result = execute_inner(step, target, captured, observation, timeout.min(remaining));
+        let result = execute_capturing(step, target, captured, observation, timeout.min(remaining));
         if !result.as_ref().is_err_and(|issue| issue.compared.is_some()) {
             return result;
         }
@@ -428,7 +456,7 @@ fn wait_until(ready: Instant) {
 fn execute_inner(
     step: &Step,
     target: &Url,
-    captured: &mut Captures,
+    captured: &Captures,
     observation: &mut Observation,
     timeout: Duration,
 ) -> Result<(), Issue> {
@@ -464,7 +492,11 @@ fn execute_inner(
             SafeValue::Number(status.into()),
         ));
     }
-    if step.text.is_none() && step.json.is_empty() && step.capture.is_none() {
+    if step.text.is_none()
+        && step.json.is_empty()
+        && step.capture.is_none()
+        && step.expect_body.is_none()
+    {
         return Ok(());
     }
     let mut body = Vec::new();
@@ -479,7 +511,7 @@ fn execute_inner(
     if truncated {
         return Err(Issue::transport());
     }
-    assert_body(step, &body, captured)
+    assert_body(step, &body, &mut observation.capture)
 }
 
 fn request(step: &Step, url: &Url, captures: &Captures) -> Result<Request<Vec<u8>>, Issue> {
@@ -517,7 +549,7 @@ fn request_body(step: &Step, captures: &Captures) -> Result<Vec<u8>, Issue> {
     serde_json::to_vec(&body).map_err(|_| Issue::transport())
 }
 
-fn assert_body(step: &Step, body: &[u8], captured: &mut Captures) -> Result<(), Issue> {
+fn assert_body(step: &Step, body: &[u8], capture_value: &mut Option<Value>) -> Result<(), Issue> {
     if let Some(expected) = &step.text {
         return if body == expected.as_bytes() {
             Ok(())
@@ -540,7 +572,12 @@ fn assert_body(step: &Step, body: &[u8], captured: &mut Captures) -> Result<(), 
             .pointer(&capture.pointer)
             .filter(|value| step.direct || capture_segment(value).is_some())
             .ok_or_else(Issue::transport)?;
-        captured.insert(capture.name.clone(), value.clone());
+        *capture_value = Some(value.clone());
+    }
+    if let Some(expected) = &step.expect_body
+        && !matches_body(expected, &json)
+    {
+        return Err(Issue::mismatch(SafeValue::Redacted, SafeValue::Redacted));
     }
     for (pointer, expected) in &step.json {
         let actual = json.pointer(pointer);
@@ -552,4 +589,30 @@ fn assert_body(step: &Step, body: &[u8], captured: &mut Captures) -> Result<(), 
         }
     }
     Ok(())
+}
+
+fn matches_body(expected: &Value, actual: &Value) -> bool {
+    match expected {
+        Value::String(value) => match value.as_str() {
+            "{{any}}" => true,
+            "{{string}}" => actual.is_string(),
+            "{{number}}" => actual.is_number(),
+            "{{boolean}}" => actual.is_boolean(),
+            _ => expected == actual,
+        },
+        Value::Array(values) => actual.as_array().is_some_and(|items| {
+            values.len() == items.len()
+                && values
+                    .iter()
+                    .zip(items)
+                    .all(|(value, item)| matches_body(value, item))
+        }),
+        Value::Object(values) => actual.as_object().is_some_and(|items| {
+            values.len() == items.len()
+                && values.iter().all(|(key, value)| {
+                    items.get(key).is_some_and(|item| matches_body(value, item))
+                })
+        }),
+        _ => expected == actual,
+    }
 }

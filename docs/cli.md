@@ -1,6 +1,6 @@
 # MatatoTesting CLI
 
-New HTTP and WebSocket scenarios use one `suite.json`. The config describes the client steps; an explicit `execute` runs them. Do not generate test code or scripts.
+Each new HTTP or WebSocket scenario uses its own `suite.json`. The config describes the client steps; an explicit `execute` runs them. Do not generate test code or scripts.
 
 ## Set up
 
@@ -10,8 +10,8 @@ New HTTP and WebSocket scenarios use one `suite.json`. The config describes the 
 
 ## Write an HTTP suite
 
-1. Use `/matato-testing plan <request>` in Pi, or write [one HTTP config](http-suites.md) at `.matato-testing/suites/<suite-id>/suite.json`.
-2. Run `matato-testing execute <suite-id>` from the project root. No verification receipt or fixture policy is required. Only run trusted configs: requests can change the target.
+1. Use `/matato-testing plan <request>` in Pi, or write [one HTTP config per scenario](http-suites.md) at `.matato-testing/scenarios/<scenario-id>/suite.json`.
+2. Run `matato-testing execute <scenario-id>` from the project root. No verification receipt or fixture policy is required. Only run trusted configs: requests can change the target.
 
 ## Library-only verification
 
@@ -87,7 +87,6 @@ Review one scenario or all scenarios in a suite:
 
 ```sh
 matato-testing describe publish-and-poll
-matato-testing describe job-check
 ```
 
 In Pi, use `/matato-testing describe <id>`. The command reads only the saved manifest. It requires no target binding and creates no report. It shows the scenario description and an ordered table of step descriptions. Execution and reports omit these descriptions.
@@ -105,10 +104,13 @@ Use a saved suite ID or unique scenario ID. A suite ID takes precedence. Verifie
 
 ```sh
 matato-testing execute health-check --url http://127.0.0.1:18765
-matato-testing execute '*' --url http://127.0.0.1:18765
+matato-testing execute '*' --suite-mode sequential
+matato-testing execute '*' --suite-mode parallel
 ```
 
-In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the same options. Replay does not call an agent, edit assertions, or retry. Quote `'*'` in a shell. Wildcard runs in suite-ID order, includes direct HTTP suites, and skips verified suites that lack binding options. Invalid suites or no eligible suites block.
+In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the same options. Replay does not call an agent, edit assertions, or retry. Quote `'*'` in a shell. Wildcard discovers both `.matato-testing/scenarios/` and `.matato-testing/suites/`. It includes direct HTTP suites and skips verified suites that lack binding options. Invalid suites or no eligible suites block.
+
+`--suite-mode sequential` is the default and runs suites in ID order. Use `--suite-mode parallel` to run up to eight suites at a time in ID-ordered batches. The report stays in ID order. Use parallel mode only when the suites can run concurrently without changing each other's state. This option does not change the order of steps inside each suite. Set [`repeat.mode`](http-suites.md#response-templates-and-repetition) to control requests within a repeated step.
 
 ### Reports
 
