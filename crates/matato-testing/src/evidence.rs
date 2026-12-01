@@ -370,7 +370,7 @@ impl SafeRevision {
 pub use crate::report::{ReportError, new_run_id};
 pub struct Evidence {
     pub(crate) run_id: String,
-    dir: storage::RunDir,
+    dir: Option<storage::RunDir>,
     owner: Arc<()>,
     pub(crate) steps: Vec<StepEvidence>,
     remaining: usize,
@@ -390,8 +390,15 @@ impl Evidence {
             return Err(ReportError::InvalidRunId);
         }
         Ok(Self {
+            dir: Some(storage::RunDir::open(root, run_id)?),
+            ..Self::transient(run_id)
+        })
+    }
+
+    pub(crate) fn transient(run_id: &str) -> Self {
+        Self {
             run_id: run_id.into(),
-            dir: storage::RunDir::open(root, run_id)?,
+            dir: None,
             owner: Arc::new(()),
             steps: Vec::new(),
             remaining: TEXT_LIMIT - 16 * 1024,
@@ -399,7 +406,7 @@ impl Evidence {
             first_omitted_error: None,
             screenshot_bytes: 0,
             screenshots: 0,
-        })
+        }
     }
 
     pub fn record(&mut self, mut step: StepEvidence) {
@@ -425,6 +432,9 @@ impl Evidence {
     /// The adapter must confirm fixture/viewport safety and mask sensitive content first.
     /// This validates a bounded PNG container; it does not inspect pixels for secrets.
     pub fn screenshot(&mut self, key: &StepKey, sanitized_png: &[u8]) -> Artifact {
+        let Some(dir) = &mut self.dir else {
+            return Artifact::Missing(MissingReason::StorageUnavailable);
+        };
         let len = sanitized_png.len();
         if len > SCREENSHOT_LIMIT
             || self.screenshot_bytes + len > SCREENSHOT_TOTAL
@@ -437,8 +447,7 @@ impl Evidence {
         }
         self.screenshots += 1;
         let number = self.screenshots;
-        if self
-            .dir
+        if dir
             .attachment(&attachment_name(number), sanitized_png)
             .is_err()
         {
@@ -454,12 +463,16 @@ impl Evidence {
 
     pub(crate) fn link(&self, key: &StepKey, link: &Attachment) -> Option<String> {
         let name = attachment_name(link.number);
-        (Arc::ptr_eq(&self.owner, &link.owner) && key == &link.key && self.dir.completed(&name))
-            .then_some(name)
+        (Arc::ptr_eq(&self.owner, &link.owner)
+            && key == &link.key
+            && self.dir.as_ref().is_some_and(|dir| dir.completed(&name)))
+        .then_some(name)
     }
 
     pub(crate) fn commit(self, text: &str) -> Result<std::path::PathBuf, ReportError> {
-        self.dir.commit(text.as_bytes())
+        self.dir
+            .ok_or(ReportError::WriteReport)?
+            .commit(text.as_bytes())
     }
 }
 
@@ -469,6 +482,7 @@ fn attachment_name(number: u64) -> String {
 
 mod png;
 use png::png;
+pub(crate) use storage::replace_latest;
 
 #[cfg(target_os = "linux")]
 mod storage {
@@ -506,9 +520,9 @@ mod storage {
             .open(path)
     }
 
-    fn parents(root: &Path, create: bool) -> io::Result<File> {
+    fn parents(root: &Path, names: &[&str], create: bool) -> io::Result<File> {
         let mut dir = directory(root)?;
-        for name in [".matato-testing", "results", "runs"] {
+        for name in names {
             let path = child(&dir, name);
             if create {
                 match DirBuilder::new().mode(0o700).create(&path) {
@@ -522,13 +536,47 @@ mod storage {
         Ok(dir)
     }
 
+    const RESULTS: &[&str] = &[".matato-testing", "results"];
+    const RUNS: &[&str] = &[".matato-testing", "results", "runs"];
+
+    pub(crate) fn replace_latest(
+        root: &Path,
+        id: &str,
+        bytes: &[u8],
+    ) -> Result<PathBuf, ReportError> {
+        let dir = parents(root, RESULTS, true).map_err(|_| ReportError::UnsafeDirectory)?;
+        let temp = child(&dir, &format!("latest-{id}.tmp"));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)
+            .map_err(|_| ReportError::WriteReport)?;
+        let result = file
+            .write_all(bytes)
+            .and_then(|()| fs::rename(&temp, child(&dir, "latest.json")));
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+            return Err(ReportError::WriteReport);
+        }
+        let visible = parents(root, RESULTS, false).and_then(|dir| dir.metadata());
+        if visible
+            .ok()
+            .zip(dir.metadata().ok())
+            .is_none_or(|(a, b)| (a.dev(), a.ino()) != (b.dev(), b.ino()))
+        {
+            return Err(ReportError::WriteReport);
+        }
+        Ok(root.join(".matato-testing/results/latest.json"))
+    }
+
     impl RunDir {
         pub(super) fn open(root: &Path, id: &str) -> Result<Self, ReportError> {
             directory(root).map_err(|_| ReportError::UnsafeDirectory)?;
             let root = root
                 .canonicalize()
                 .map_err(|_| ReportError::UnsafeDirectory)?;
-            let parent = parents(&root, true).map_err(|_| ReportError::UnsafeDirectory)?;
+            let parent = parents(&root, RUNS, true).map_err(|_| ReportError::UnsafeDirectory)?;
             let path = child(&parent, id);
             DirBuilder::new()
                 .mode(0o700)
@@ -572,7 +620,7 @@ mod storage {
         }
 
         fn still_visible(&self) -> io::Result<bool> {
-            let parent = parents(&self.root, false)?;
+            let parent = parents(&self.root, RUNS, false)?;
             let observed = directory(&child(&parent, &self.id))?.metadata()?;
             let expected = self.handle.metadata()?;
             Ok((observed.dev(), observed.ino()) == (expected.dev(), expected.ino()))
@@ -621,6 +669,10 @@ mod storage {
         io,
         path::{Path, PathBuf},
     };
+
+    pub(crate) fn replace_latest(_: &Path, _: &str, _: &[u8]) -> Result<PathBuf, ReportError> {
+        Err(ReportError::UnsupportedPlatform)
+    }
 
     pub(super) struct RunDir;
     impl RunDir {

@@ -199,7 +199,7 @@ pub fn run_with_terminal(request: ExecuteRequest, verbose: bool) -> Result<Outpu
         &execution.root,
         &execution.run_id,
         execution.selector.label(),
-        verbose,
+        ReportKind::Latest { verbose },
         |run, evidence| match execution.execute(|suite, run_id| dispatch(suite, run_id, evidence)) {
             Ok(schedule) => {
                 run.verdict = schedule.verdict;
@@ -218,7 +218,8 @@ pub(crate) fn run_candidate(
     suite: Result<Resolved, Diagnostic>,
     still_current: impl Fn() -> bool,
 ) -> Result<Output, &'static str> {
-    run_report(root, run_id, selector, false, |run, evidence| {
+    let kind = ReportKind::Verification;
+    run_report(root, run_id, selector, kind, |run, evidence| {
         #[cfg(target_os = "linux")]
         if runtime::install_ctrl_c_handler().is_err() {
             run.runner_error = Some(Diagnostic::SupervisionFailed);
@@ -292,16 +293,24 @@ fn candidate_diagnostic(
     }
 }
 
+enum ReportKind {
+    Latest { verbose: bool },
+    Verification,
+}
+
 fn run_report(
     root: &Path,
     run_id: &str,
     selector: &str,
-    verbose: bool,
+    kind: ReportKind,
     perform: impl FnOnce(&mut RunSummary, &mut Evidence),
 ) -> Result<Output, &'static str> {
     let started = Instant::now();
-    let mut evidence = Evidence::open(root, run_id)
-        .map_err(|_| "could not create a fresh report directory; no replay attempted")?;
+    let mut evidence = match kind {
+        ReportKind::Latest { .. } => Evidence::transient(run_id),
+        ReportKind::Verification => Evidence::open(root, run_id)
+            .map_err(|_| "could not create a fresh report directory; no replay attempted")?,
+    };
     let before = report::safe_revision(root);
     let mut run = RunSummary {
         run_id: SafeLabel::id(run_id),
@@ -322,12 +331,15 @@ fn run_report(
         }
     }
     run.elapsed = started.elapsed();
-    let summary = if verbose {
+    let summary = if matches!(kind, ReportKind::Latest { verbose: true }) {
         report::terminal_run(&run, Some(&evidence))
     } else {
         report::terminal_overview(&run, Some(&evidence))
     };
-    let saved = report::finish(evidence, &run);
+    let saved = match kind {
+        ReportKind::Latest { .. } => report::finish_latest(root, &run, &evidence),
+        ReportKind::Verification => report::finish(evidence, &run),
+    };
     let code = if saved.is_err() || run.runner_error.is_some() {
         3
     } else {

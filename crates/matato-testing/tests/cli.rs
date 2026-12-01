@@ -24,6 +24,30 @@ fn success(command: &mut Command) -> Output {
     output
 }
 
+fn latest_report(output: Output, results: &Path) -> serde_json::Value {
+    let summary = String::from_utf8(output.stdout).unwrap();
+    let path = summary
+        .lines()
+        .find_map(|line| line.strip_prefix("Report: "))
+        .unwrap();
+    let path = serde_json::from_str::<std::path::PathBuf>(path).unwrap();
+    assert_eq!(path, results.join("latest.json"));
+    assert_eq!(fs::read_dir(results).unwrap().count(), 1);
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+fn assert_carts_removed(url: &str) {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .proxy(None)
+        .build()
+        .into();
+    for cart in [1, 2] {
+        let response = agent.get(format!("{url}/carts/{cart}")).call().unwrap();
+        assert_eq!(response.status(), 404, "scenario left cart {cart} behind");
+    }
+}
+
 #[test]
 fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pilot");
@@ -77,8 +101,12 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
     assert!(!description.contains("Scenario: order.accepted"));
     assert!(!project.path().join(".matato-testing/results").exists());
 
-    let execute = |url: &str| cli(&["execute", "order-flow", "--url", url]);
-    for (fault, code, verdict) in [("0", 0, "pass"), ("1", 1, "fail")] {
+    let results = project.path().join(".matato-testing/results");
+    let mut previous_run = serde_json::Value::Null;
+    for (fault, code, verdict, selector) in [
+        ("0", 0, "pass", "order-flow"),
+        ("1", 1, "fail", "order.accepted"),
+    ] {
         let mut fixture = Fixture(
             Command::new(target.path().join("debug/matato-http-pilot"))
                 .arg("0")
@@ -92,33 +120,22 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
             .read_line(&mut address)
             .unwrap();
         let url = format!("http://{}", address.trim());
-        let output = execute(&url);
+        let output = cli(&["execute", selector, "--url", &url]);
         assert_eq!(output.status.code(), Some(code), "{output:?}");
-        let summary = String::from_utf8(output.stdout).unwrap();
-        let path = summary
-            .lines()
-            .find_map(|line| line.strip_prefix("Report: "))
-            .unwrap();
-        let report = fs::read_to_string(serde_json::from_str::<String>(path).unwrap()).unwrap();
-        assert!(
-            report.contains(&format!("Scenario order.accepted: {verdict}")),
-            "{report}"
+        let report = latest_report(output, &results);
+        assert_ne!(report["run_id"], previous_run);
+        previous_run = report["run_id"].clone();
+        assert_eq!(report["selector"], selector);
+        assert_eq!(report["status"], verdict);
+        let suite = &report["suites"][0];
+        assert_eq!(suite["scenarios"][0]["id"], "order.accepted");
+        assert_eq!(suite["scenarios"][0]["status"], verdict);
+        assert_eq!(
+            suite["scenarios"].as_array().unwrap().len(),
+            if code == 0 { 2 } else { 1 }
         );
-        assert!(
-            report.contains("Scenario order.payment-declined: pass"),
-            "{report}"
-        );
-        assert!(report.contains("cleanup: Passed"), "{report}");
+        assert_eq!(suite["cleanup"], "passed");
         assert!(fixture.0.try_wait().unwrap().is_none());
-
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .proxy(None)
-            .build()
-            .into();
-        for cart in [1, 2] {
-            let response = agent.get(format!("{url}/carts/{cart}")).call().unwrap();
-            assert_eq!(response.status(), 404, "scenario left cart {cart} behind");
-        }
+        assert_carts_removed(&url);
     }
 }

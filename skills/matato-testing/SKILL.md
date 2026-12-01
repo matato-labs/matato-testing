@@ -16,4 +16,4 @@ disable-model-invocation: true
 ## Execute
 
 1. Only on explicit request, run `matato-testing execute "$selector"` from the current checkout's Git root with any [required binding](../../docs/cli.md#execute). Use a trusted suite. Do not replan, edit, or retry.
-2. Report the verdict and fresh report path, if the CLI saved a report.
+2. Report the verdict and the `latest.json` path if the CLI saved the current result. Do not use an older snapshot after a save failure.

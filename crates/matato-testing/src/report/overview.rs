@@ -27,7 +27,7 @@ pub fn terminal_overview(run: &RunSummary, evidence: Option<&Evidence>) -> Strin
     }
     let omitted = rows(run).count().saturating_sub(MAX_TERMINAL_ROWS);
     if omitted > 0 {
-        let _ = write!(text, "\n{omitted} more rows in the report.");
+        let _ = write!(text, "\n{omitted} more rows omitted.");
     }
     if let Some(error) = first_error(run, evidence, false) {
         let _ = write!(text, "\n\nFirst issue: {error}");

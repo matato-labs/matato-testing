@@ -116,7 +116,11 @@ fn change_manifest(draft: &mut Value, change: impl FnOnce(&mut Value)) {
 
 fn read_report(output: Output, code: i32) -> (PathBuf, String) {
     assert_eq!(output.status.code(), Some(code), "{output:?}");
-    report_from_text(&String::from_utf8(output.stdout).unwrap())
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let (path, json) = report_from_text(&stdout);
+    assert!(path.ends_with(".matato-testing/results/latest.json"));
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["version"], 1);
+    (path, stdout)
 }
 
 fn report_from_text(stdout: &str) -> (PathBuf, String) {
@@ -226,7 +230,7 @@ fn publishes_exact_full_pass_and_replays_without_policy() {
     let draft = project.draft();
     let id = project.stage(&draft);
     assert!(!project.path(SUITE).exists());
-    let execute = |url: &str| project.cli(&["execute", "widget-check", "--url", url]);
+    let execute = |url: &str| project.cli(&["execute", "widget-check", "--url", url, "--verbose"]);
     read_report(execute(&project.url), 3);
     let second = project.stage(&draft);
     let server = fixture(listener, [HEALTH, CREATE, DELETE].repeat(3), |_| {});
@@ -379,7 +383,7 @@ fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
             write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
         }
     });
-    let (_, report) = read_report(project.cli(&["execute", "*"]), 0);
+    let (_, report) = read_report(project.cli(&["execute", "*", "--verbose"]), 0);
     assert!(report.contains("Scenario publish-and-poll: pass"));
     assert!(!report.contains("test-only-secret"));
     assert_eq!(fs::read_dir(project.path(SUITE)).unwrap().count(), 1);
@@ -407,9 +411,9 @@ fn an_unmet_poll_fails_at_the_deadline_without_running_later_steps() {
         vec![Exchange("GET /jobs/current", 200, "pending")],
         |_| {},
     );
-    let (_, report) = read_report(project.cli(&["execute", "widget-check"]), 1);
+    let (_, report) = read_report(project.cli(&["execute", "widget-check", "--verbose"]), 1);
     assert!(report.contains("Scenario work: fail"));
-    assert!(report.contains("Step next (replay): not_run"));
+    assert!(report.contains("Step widget-check/work/next (replay): not_run"));
     server.join().unwrap();
     unreachable_before_replay(listener);
 }

@@ -97,6 +97,7 @@ fn browser_staged_and_saved_replay_use_operator_scope_and_application_state_evid
             &project.url,
             "--fixture",
             "widgets",
+            "--verbose",
         ])
     };
     let (_, report) = read_report(execute(), 0);
