@@ -7,6 +7,8 @@ pub enum Diagnostic {
     InvalidVerification,
     UnsupportedCandidate,
     StaleCandidate,
+    BaselineWriteFailed,
+    RevisionChanged,
     FixturePolicy,
     CandidateAttempted,
     MissingBinding,
@@ -76,6 +78,8 @@ impl Diagnostic {
             Self::CleanupFailed => "cleanup failed",
             Self::Cancelled => "run cancelled",
             Self::ProvenanceUnavailable => "Git provenance unavailable",
+            Self::BaselineWriteFailed => "could not publish the suite and baseline",
+            Self::RevisionChanged => "Git revision changed during replay",
             _ => unreachable!("preflight diagnostics are rendered separately"),
         }
     }

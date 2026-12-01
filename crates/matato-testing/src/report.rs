@@ -189,7 +189,7 @@ pub fn finish(evidence: Evidence, run: &RunSummary) -> Result<PathBuf, ReportErr
     evidence.commit(&text)
 }
 
-fn status(status: StepStatus) -> &'static str {
+pub(crate) fn status(status: StepStatus) -> &'static str {
     match status {
         StepStatus::Pass => "pass",
         StepStatus::Fail => "fail",

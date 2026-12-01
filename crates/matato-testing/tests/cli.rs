@@ -78,6 +78,7 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
     assert!(!project.path().join(".matato-testing/results").exists());
 
     let execute = |url: &str| cli(&["execute", "order-flow", "--url", url]);
+    let results = project.path().join(".matato-testing/results");
     for (fault, code, verdict) in [("0", 0, "pass"), ("1", 1, "fail")] {
         let mut fixture = Fixture(
             Command::new(target.path().join("debug/matato-http-pilot"))
@@ -95,20 +96,21 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
         let output = execute(&url);
         assert_eq!(output.status.code(), Some(code), "{output:?}");
         let summary = String::from_utf8(output.stdout).unwrap();
-        let path = summary
-            .lines()
-            .find_map(|line| line.strip_prefix("Report: "))
-            .unwrap();
-        let report = fs::read_to_string(serde_json::from_str::<String>(path).unwrap()).unwrap();
-        assert!(
-            report.contains(&format!("Scenario order.accepted: {verdict}")),
-            "{report}"
+        assert!(summary.contains("Status: .matato-testing/results/status.json"));
+        assert!(!summary.contains("Regression:"), "{summary}");
+        let status: serde_json::Value =
+            serde_json::from_slice(&fs::read(results.join("status.json")).unwrap()).unwrap();
+        let suite = &status["suites"]["order-flow"];
+        assert_eq!(
+            suite["scenarios"]["order.accepted"]["latest"]["status"],
+            verdict
         );
-        assert!(
-            report.contains("Scenario order.payment-declined: pass"),
-            "{report}"
+        assert_eq!(
+            suite["scenarios"]["order.payment-declined"]["latest"]["status"],
+            "pass"
         );
-        assert!(report.contains("cleanup: Passed"), "{report}");
+        assert_eq!(suite["latest"]["cleanup"], "passed");
+        assert!(!results.join("runs").exists());
         assert!(fixture.0.try_wait().unwrap().is_none());
 
         let agent: ureq::Agent = ureq::Agent::config_builder()

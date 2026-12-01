@@ -102,12 +102,20 @@ fn pinned_command_runs_with_owned_cleanup_and_same_saved_environment() {
     assert!(report.contains("runtime/stop (cleanup): pass"));
     assert!(!project.path(STATE).exists());
     fs::remove_file(project.path("fixture.json")).unwrap();
-    let execute = || project.cli(&["execute", "widget-check", "--profile", "managed"]);
-    let (_, report) = read_report(execute(), 0);
+    let execute = || {
+        project.cli(&[
+            "execute",
+            "widget-check",
+            "--profile",
+            "managed",
+            "--verbose",
+        ])
+    };
+    let report = trace(execute(), 0);
     assert!(report.contains("runtime/stop (cleanup): pass"));
     assert!(!project.path(STATE).exists());
     fs::write(project.path(INPUT), "changed\n").unwrap();
-    let (_, report) = read_report(execute(), 2);
+    let report = trace(execute(), 2);
     assert!(report.contains("invalid or mismatched suite verification"));
     assert!(!project.path(STATE).exists());
 }

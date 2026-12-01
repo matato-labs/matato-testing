@@ -370,7 +370,7 @@ impl SafeRevision {
 pub use crate::report::{ReportError, new_run_id};
 pub struct Evidence {
     pub(crate) run_id: String,
-    dir: storage::RunDir,
+    dir: Option<storage::RunDir>,
     owner: Arc<()>,
     pub(crate) steps: Vec<StepEvidence>,
     remaining: usize,
@@ -390,8 +390,15 @@ impl Evidence {
             return Err(ReportError::InvalidRunId);
         }
         Ok(Self {
+            dir: Some(storage::RunDir::open(root, run_id)?),
+            ..Self::transient(run_id)
+        })
+    }
+
+    pub(crate) fn transient(run_id: &str) -> Self {
+        Self {
             run_id: run_id.into(),
-            dir: storage::RunDir::open(root, run_id)?,
+            dir: None,
             owner: Arc::new(()),
             steps: Vec::new(),
             remaining: TEXT_LIMIT - 16 * 1024,
@@ -399,7 +406,7 @@ impl Evidence {
             first_omitted_error: None,
             screenshot_bytes: 0,
             screenshots: 0,
-        })
+        }
     }
 
     pub fn record(&mut self, mut step: StepEvidence) {
@@ -425,6 +432,9 @@ impl Evidence {
     /// The adapter must confirm fixture/viewport safety and mask sensitive content first.
     /// This validates a bounded PNG container; it does not inspect pixels for secrets.
     pub fn screenshot(&mut self, key: &StepKey, sanitized_png: &[u8]) -> Artifact {
+        let Some(dir) = &mut self.dir else {
+            return Artifact::Missing(MissingReason::StorageUnavailable);
+        };
         let len = sanitized_png.len();
         if len > SCREENSHOT_LIMIT
             || self.screenshot_bytes + len > SCREENSHOT_TOTAL
@@ -437,8 +447,7 @@ impl Evidence {
         }
         self.screenshots += 1;
         let number = self.screenshots;
-        if self
-            .dir
+        if dir
             .attachment(&attachment_name(number), sanitized_png)
             .is_err()
         {
@@ -454,12 +463,16 @@ impl Evidence {
 
     pub(crate) fn link(&self, key: &StepKey, link: &Attachment) -> Option<String> {
         let name = attachment_name(link.number);
-        (Arc::ptr_eq(&self.owner, &link.owner) && key == &link.key && self.dir.completed(&name))
-            .then_some(name)
+        (Arc::ptr_eq(&self.owner, &link.owner)
+            && key == &link.key
+            && self.dir.as_ref().is_some_and(|dir| dir.completed(&name)))
+        .then_some(name)
     }
 
     pub(crate) fn commit(self, text: &str) -> Result<std::path::PathBuf, ReportError> {
-        self.dir.commit(text.as_bytes())
+        self.dir
+            .ok_or(ReportError::WriteReport)?
+            .commit(text.as_bytes())
     }
 }
 
@@ -473,6 +486,7 @@ use png::png;
 #[cfg(target_os = "linux")]
 mod storage {
     use super::ReportError;
+    use crate::local_files::{child, directory};
     use std::{
         collections::HashMap,
         fs::{self, DirBuilder, File, Metadata, OpenOptions},
@@ -493,17 +507,6 @@ mod storage {
 
     fn identity(meta: &Metadata) -> (u64, u64, u64) {
         (meta.dev(), meta.ino(), meta.len())
-    }
-
-    fn child(dir: &File, name: &str) -> PathBuf {
-        PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name)
-    }
-
-    fn directory(path: &Path) -> io::Result<File> {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(path)
     }
 
     fn parents(root: &Path, create: bool) -> io::Result<File> {
