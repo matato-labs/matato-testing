@@ -4,6 +4,8 @@ Status: Accepted design for MAT-17, amended by MAT-21 below. This ADR describes 
 
 ## MAT-21 amendment: verify before publication
 
+**CLI update:** The CLI now exposes `describe` and `execute` only. Planning happens in Pi. The `plan` invocations below are historical. The verification service remains available through the [Rust library](../cli.md#library-only-verification).
+
 This section supersedes the human-review and new-suite publication path below. The former review design and its compatibility contracts below are historical. The CLI no longer replays standalone command or HTTP manifests, or approval-only suites; see the [CLI guide](../cli.md) for supported formats. Keep `plan` and `execute`; `plan --draft-stdin` and `plan <request>` only stage. `plan --verify` uses an independent operator fixture policy and does not ask for per-suite confirmation.
 
 ```text

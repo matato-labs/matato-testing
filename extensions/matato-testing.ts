@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-const usage = "Usage: /matato-testing plan <request>, describe <id> [--root <path>], or execute <id|*> [CLI options]";
+const usage = "Usage: /matato-testing plan <request>, describe <id>, or execute <id|*> [CLI options]";
 
 // Only literal arguments. Quote a whole value to include spaces; never evaluate a shell.
 function literalArgs(input: string): string[] | undefined {
@@ -29,7 +29,7 @@ export default function (pi: ExtensionAPI) {
       const [operation, input = ""] = args.trim().match(/^(\S+)\s*([\s\S]*)$/)?.slice(1) ?? [];
       if (operation === "plan" && input) {
         if (!ctx.hasUI) {
-          show("Use an interactive Pi session or RPC for planning, or run matato-testing plan directly.");
+          show("Use an interactive Pi session or RPC for planning.");
           return;
         }
         if (!pi.getCommands().some((command) => command.source === "skill" && command.name === "skill:matato-testing")) {

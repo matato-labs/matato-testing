@@ -3,7 +3,7 @@
 The Pi skill does not generate command recipes. Run only trusted repo code on a disposable target; the CLI does not sandbox it.
 
 ```text
-matato-testing execute <id> --root <git-root> --profile <id>
+matato-testing execute <id> --profile <id>
 ```
 
 ## Files

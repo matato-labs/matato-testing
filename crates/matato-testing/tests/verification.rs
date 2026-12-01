@@ -1,5 +1,6 @@
 #![cfg(target_os = "linux")]
 
+use matato_testing::planning;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -7,7 +8,7 @@ use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -61,20 +62,13 @@ impl Project {
         self.dir.path().join(relative)
     }
 
-    fn cli(&self, args: &[&str], input: Option<&Value>) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_matato-testing"));
-        command
+    fn cli(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_matato-testing"))
             .current_dir(self.dir.path())
             .args(args)
             .env("MATATO_TEST_ONLY_MARKER", "synthetic-not-a-credential")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(input) = input {
-            let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
-            serde_json::to_writer(child.stdin.take().unwrap(), input).unwrap();
-            return child.wait_with_output().unwrap();
-        }
-        command.output().unwrap()
+            .output()
+            .unwrap()
     }
 
     fn policy(&self, value: Value) {
@@ -95,16 +89,21 @@ impl Project {
     }
 
     fn stage(&self, draft: &Value) -> String {
-        let output = self.cli(&["plan", "--draft-stdin"], Some(draft));
-        draft_id(output)
+        self.try_stage(draft).unwrap()
     }
 
-    fn verify(&self, id: &str, code: i32) -> (PathBuf, String) {
-        let output = self.cli(
-            &["plan", "--verify", id, "--fixture-policy", "fixture.json"],
-            None,
-        );
-        read_report(output, code)
+    fn try_stage(&self, draft: &Value) -> Result<String, &'static str> {
+        planning::stage(self.dir.path(), draft.to_string().as_bytes())
+    }
+
+    fn verify(&self, id: &str, code: u8) -> (PathBuf, String) {
+        self.verify_with_policy(id, "fixture.json", code)
+    }
+
+    fn verify_with_policy(&self, id: &str, policy: &str, code: u8) -> (PathBuf, String) {
+        let output = planning::verify(self.dir.path(), id, &self.path(policy)).unwrap();
+        assert_eq!(output.code, code, "{}", output.summary);
+        report_from_text(&output.report)
     }
 }
 
@@ -115,19 +114,12 @@ fn change_manifest(draft: &mut Value, change: impl FnOnce(&mut Value)) {
     draft["files"]["suite.json"]["content"] = json!(manifest.to_string());
 }
 
-fn draft_id(output: Output) -> String {
-    let stdout = String::from_utf8(output.stdout.clone()).unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    stdout
-        .lines()
-        .find_map(|line| line.strip_prefix("Staged draft: "))
-        .unwrap()
-        .into()
-}
-
 fn read_report(output: Output, code: i32) -> (PathBuf, String) {
     assert_eq!(output.status.code(), Some(code), "{output:?}");
-    let stdout = String::from_utf8(output.stdout).unwrap();
+    report_from_text(&String::from_utf8(output.stdout).unwrap())
+}
+
+fn report_from_text(stdout: &str) -> (PathBuf, String) {
     let report = stdout
         .lines()
         .find_map(|line| line.strip_prefix("Report: "))
@@ -228,13 +220,13 @@ fn unreachable_before_replay(listener: TcpListener) {
 }
 
 #[test]
-fn publishes_exact_full_pass_and_replays_without_policy_or_planner() {
+fn publishes_exact_full_pass_and_replays_without_policy() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let project = Project::new(&listener);
     let draft = project.draft();
     let id = project.stage(&draft);
     assert!(!project.path(SUITE).exists());
-    let execute = |url: &str| project.cli(&["execute", "widget-check", "--url", url], None);
+    let execute = |url: &str| project.cli(&["execute", "widget-check", "--url", url]);
     read_report(execute(&project.url), 3);
     let second = project.stage(&draft);
     let server = fixture(listener, [HEALTH, CREATE, DELETE].repeat(3), |_| {});
@@ -319,14 +311,13 @@ fn retired_manifests_do_not_reach_replay_or_stage() {
         fs::write(&path, manifest).unwrap();
         let mut args = vec!["execute", "widget-check"];
         args.extend(binding);
-        let (_, report) = read_report(project.cli(&args, None), 2);
+        let (_, report) = read_report(project.cli(&args), 2);
         assert!(
             report.contains("invalid or unsupported suite manifest"),
             "{report}"
         );
     }
-    let output = project.cli(&["plan", "--draft-stdin"], Some(&draft));
-    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(project.try_stage(&draft).is_err());
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 
@@ -388,7 +379,7 @@ fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
             write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
         }
     });
-    let (_, report) = read_report(project.cli(&["execute", "*"], None), 0);
+    let (_, report) = read_report(project.cli(&["execute", "*"]), 0);
     assert!(report.contains("Scenario publish-and-poll: pass"));
     assert!(!report.contains("test-only-secret"));
     assert_eq!(fs::read_dir(project.path(SUITE)).unwrap().count(), 1);
@@ -416,7 +407,7 @@ fn an_unmet_poll_fails_at_the_deadline_without_running_later_steps() {
         vec![Exchange("GET /jobs/current", 200, "pending")],
         |_| {},
     );
-    let (_, report) = read_report(project.cli(&["execute", "widget-check"], None), 1);
+    let (_, report) = read_report(project.cli(&["execute", "widget-check"]), 1);
     assert!(report.contains("Scenario work: fail"));
     assert!(report.contains("Step next (replay): not_run"));
     server.join().unwrap();
@@ -453,25 +444,13 @@ fn blocks_out_of_scope_or_unowned_writes_before_any_fixture_io() {
     change_manifest(&mut query, |m| {
         m["recipe"]["scenarios"][0]["steps"][0]["query"] = json!([["mode", "other"]]);
     });
-    assert_eq!(
-        project
-            .cli(&["plan", "--draft-stdin"], Some(&query))
-            .status
-            .code(),
-        Some(3)
-    );
+    assert!(project.try_stage(&query).is_err());
     let mut socket = draft.clone();
     change_manifest(&mut socket, |m| {
         m["recipe"]["scenarios"][0]["steps"][0] = json!({"id":"connect","connection":"events",
             "websocket":{"action":"connect","url":format!("ws://{}/events",listener.local_addr().unwrap())}});
     });
-    assert_eq!(
-        project
-            .cli(&["plan", "--draft-stdin"], Some(&socket))
-            .status
-            .code(),
-        Some(3)
-    );
+    assert!(project.try_stage(&socket).is_err());
     let mut executable = draft;
     executable["files"]["not-run"] = json!({"content":"must not run", "executable":true});
     let (_, report) = project.verify(&project.stage(&executable), 2);
@@ -495,35 +474,17 @@ fn failed_assertion_keeps_feedback_and_allows_only_one_bounded_revision() {
     assert!(!project.path(SUITE).exists());
     let (_, report) = project.verify(&id, 2);
     assert!(report.contains("candidate already attempted"));
-    let revise = || project.cli(&["plan", "--revise", &id], None);
-    let revised = draft_id(revise());
-    assert_eq!(revise().status.code(), Some(3));
-    assert_eq!(
-        project
-            .cli(&["plan", "--revise", &revised], None)
-            .status
-            .code(),
-        Some(3)
-    );
+    let revise = |id| planning::revise(project.dir.path(), id);
+    let revised = revise(&id).unwrap();
+    assert!(revise(&id).is_err());
+    assert!(revise(&revised).is_err());
     let revised_manifest = project.path(&format!("{DRAFTS}/{revised}/candidate/suite.json"));
     assert_eq!(
         fs::read_to_string(revised_manifest).unwrap(),
         draft["files"]["suite.json"]["content"]
     );
     fs::copy(project.path("fixture.json"), project.path("copy.json")).unwrap();
-    let (wrong_policy, report) = read_report(
-        project.cli(
-            &[
-                "plan",
-                "--verify",
-                &revised,
-                "--fixture-policy",
-                "copy.json",
-            ],
-            None,
-        ),
-        2,
-    );
+    let (wrong_policy, report) = project.verify_with_policy(&revised, "copy.json", 2);
     assert!(report.contains("operator fixture policy"));
     assert_ne!(wrong_policy, first);
     let (latest, _) = project.verify(&revised, 0);
@@ -545,10 +506,7 @@ fn failed_cleanup_keeps_diagnostics_and_never_publishes() {
     let (_, report) = project.verify(&id, 2);
     assert!(report.contains("cleanup failed"), "{report}");
     assert!(!project.path(SUITE).exists());
-    assert_eq!(
-        project.cli(&["plan", "--revise", &id], None).status.code(),
-        Some(3)
-    );
+    assert!(planning::revise(project.dir.path(), &id).is_err());
     assert!(
         server.join().unwrap(),
         "fixture should still have the widget"

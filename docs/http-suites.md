@@ -82,4 +82,4 @@ Each step uses its own `timeout_ms` (default 5000). Incoming messages are limite
 
 ## Verify HTTP against an operator policy
 
-Use the separate [draft and verify workflow](cli.md#draft-and-verify). It requires an [operator policy](cli.md#operator-fixture-policy) and supports only bodyless GET and one bodyless POST paired with captured-ID cleanup. Use the manifest from that workflow, not the direct suite format above.
+Use the separate [library-only verification workflow](cli.md#library-only-verification). It requires an [operator policy](cli.md#operator-fixture-policy) and supports only bodyless GET and one bodyless POST paired with captured-ID cleanup. Use the manifest from that workflow, not the direct suite format above.

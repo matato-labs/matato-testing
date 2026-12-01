@@ -156,7 +156,9 @@ fn complete(
             )
             .is_ok() =>
         {
-            output.summary.push_str("\nOne unchanged replay revision is available via plan --revise after the fixture is fresh or reset.");
+            output.summary.push_str(
+                "\nOne unchanged replay revision is available after the fixture is fresh or reset.",
+            );
         }
         _ => (),
     }
