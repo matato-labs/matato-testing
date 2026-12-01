@@ -75,7 +75,7 @@ fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_even
         );
         assert!(socket.read().unwrap().is_close());
     });
-    let output = project.cli(&["execute", "widget-check", "--verbose"], None);
+    let output = project.cli(&["execute", "widget-check", "--verbose"]);
     let terminal = std::str::from_utf8(&output.stdout).unwrap();
     assert!(!terminal.contains("published widget") && !terminal.contains("Match the result"));
     let (_, report) = read_report(output, 0);
@@ -88,7 +88,7 @@ fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_even
 }
 
 fn describe_before_replay(project: &Project, http: &TcpListener, events: &TcpListener) {
-    let review = project.cli(&["describe", "publish-and-consume"], None);
+    let review = project.cli(&["describe", "publish-and-consume"]);
     assert!(review.status.success(), "{review:?}");
     let text = String::from_utf8(review.stdout).unwrap();
     assert!(text.contains("Suite: widget-check"));
@@ -153,7 +153,7 @@ fn websocket_wait_fails_at_the_deadline_and_drops_the_connection() {
             ))
         ));
     });
-    let (_, report) = read_report(project.cli(&["execute", "widget-check"], None), 1);
+    let (_, report) = read_report(project.cli(&["execute", "widget-check"]), 1);
     assert!(report.contains("Scenario stream: fail"));
     assert!(report.contains("Step next (replay): not_run"));
     server.join().unwrap();

@@ -90,17 +90,14 @@ fn browser_staged_and_saved_replay_use_operator_scope_and_application_state_evid
     assert!(report.contains("fixture-cleanup (cleanup): pass"));
     fs::remove_file(project.path("fixture.json")).unwrap();
     let execute = || {
-        project.cli(
-            &[
-                "execute",
-                "widget-check",
-                "--url",
-                &project.url,
-                "--fixture",
-                "widgets",
-            ],
-            None,
-        )
+        project.cli(&[
+            "execute",
+            "widget-check",
+            "--url",
+            &project.url,
+            "--fixture",
+            "widgets",
+        ])
     };
     let (_, report) = read_report(execute(), 0);
     assert!(report.contains("fixture-cleanup (cleanup): pass"));

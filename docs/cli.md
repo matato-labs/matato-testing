@@ -5,24 +5,21 @@ New HTTP and WebSocket scenarios use one `suite.json`. The config describes the 
 ## Set up
 
 1. On Linux, build from the MatatoTesting checkout with Rust 1.89+ and a trusted, prefilled Cargo cache: `cargo build --locked --offline -p matato-testing`.
-2. Add the absolute `target/debug/` directory to `PATH`. Run from the project Git worktree root, which must have a commit, or pass `--root "$root"`.
-3. To use Pi, trust and load the package with `pi -e /absolute/path/to/matato-testing`. Ignore `.matato-testing/drafts/` and `.matato-testing/results/` in the project.
+2. Add the absolute `target/debug/` directory to `PATH`. Run from the current project's Git worktree root, which must have a commit.
+3. To use Pi, trust and load the package with `pi -e /absolute/path/to/matato-testing`. Ignore `.matato-testing/results/` in the project.
 
 ## Write an HTTP suite
 
 1. Use `/matato-testing plan <request>` in Pi, or write [one HTTP config](http-suites.md) at `.matato-testing/suites/<suite-id>/suite.json`.
 2. Run `matato-testing execute <suite-id>` from the project root. No verification receipt or fixture policy is required. Only run trusted configs: requests can change the target.
 
-## Draft and verify
+## Library-only verification
 
-Use this workflow for policy-gated HTTP, read-only browser, or pinned command suites:
+The CLI does not stage, verify, or revise drafts. This workflow is available through the Rust library for policy-gated HTTP, read-only browser, or pinned command suites. Existing verified suites still work with `describe` and `execute`.
 
-1. Write one [HTTP](http-suites.md) or [read-only browser](#optional-browser-adapter) `suite.json`. Put it in the [draft bundle](#draft-bundle).
-2. Stage with `matato-testing plan --root "$root" --draft-stdin < draft.json`. Exit `2` with a draft ID means staged. Nothing has run or been saved under `suites/`.
-3. Use a separate [operator policy](#operator-fixture-policy). Verify with `matato-testing plan --root "$root" --verify "$draft_id" --fixture-policy "$operator_policy"`. Pi may run this only with explicit authorization for this fixture and exact scope, and the supplied policy file.
-4. Read the verdict and fresh report. Only a full pass with required cleanup saves the suite. The CLI writes `verification.json`. Saved replay is a separate request.
+Use `planning::stage` with the draft bundle below, then `planning::verify` with a separate [operator policy](#operator-fixture-policy). Run verification only with explicit authorization for the fixture and scope. Only a full pass with required cleanup writes the suite and its `verification.json` receipt.
 
-Do not retry a blocked or cleanup-failed run. After an assertion failure with successful cleanup, the operator may supply a fresh or reset fixture at the same binding and run `matato-testing plan --root "$root" --revise "$draft_id"` once. Verify that new ID with the same unchanged policy. The CLI copies the draft without changing assertions, inputs, or timing. Do not re-stage to bypass the limit.
+Do not retry a blocked or cleanup-failed run. After an assertion failure with successful cleanup, use `planning::revise` once after the operator provides a fresh or reset fixture at the same binding. Verify the new ID with the same unchanged policy. The revision does not change assertions, inputs, or timing. Do not stage a new draft to bypass the limit.
 
 ### Draft bundle
 
@@ -44,8 +41,6 @@ Send one UTF-8 JSON object (up to 4 MiB). Use a positive revision and describe t
 
 For a browser draft, set `binding` to `{"kind":"browser","url":"http://127.0.0.1:18765","fixture":"shop"}` with the operator's actual fixture values.
 
-For CLI-only text requests, set `MATATO_PLANNER` to an absolute path to a trusted local adapter and run `matato-testing plan <request...>`. The adapter runs from the project root with a cleared environment. It reads `{"version":1,"request":"…"}` on stdin and writes the draft bundle to stdout. This only stages the draft.
-
 ### Operator fixture policy
 
 The operator supplies a separate JSON file (max 64 KiB) for a disposable synthetic fixture at a numeric HTTP loopback origin with an explicit nondefault port. The binding must match. Do not generate, edit, or infer the policy from the draft or a prior approval. The operator owns fixture identity, initial state, and endpoint behavior. This is not a sandbox or authentication.
@@ -56,7 +51,7 @@ The operator supplies a separate JSON file (max 64 KiB) for a disposable synthet
 
 - `get` lists literal bodyless GET paths the operator knows are read-only.
 - `resources` maps a collection path to the JSON Pointer for its new ID. It authorizes one bodyless POST per scenario and one cleanup DELETE of the same ID at `<collection>/{capture}`. Only list a collection if POST creates a new owned resource and DELETE `204` removes it and its effects. Unknown IDs and incomplete cleanup block publication.
-- Omit unused fields. The CLI does not start or reset the fixture or send credentials.
+- Omit unused fields. Verification does not start or reset the fixture or send credentials.
 
 ### Browser policy: read-only fixtures
 
@@ -95,7 +90,7 @@ matato-testing describe publish-and-poll
 matato-testing describe job-check
 ```
 
-Use `--root <git-root>` from another directory. In Pi, use `/matato-testing describe <id>`. The command reads only the saved manifest. It requires no target binding and creates no report. It shows the scenario description and an ordered table of step descriptions. Execution and reports omit these descriptions.
+In Pi, use `/matato-testing describe <id>`. The command reads only the saved manifest. It requires no target binding and creates no report. It shows the scenario description and an ordered table of step descriptions. Execution and reports omit these descriptions.
 
 ## Execute
 

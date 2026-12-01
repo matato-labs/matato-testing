@@ -1,12 +1,11 @@
 mod cli_args;
 
-use cli_args::{Command, ExecuteArgs, PlanInput};
+use cli_args::{Command, ExecuteArgs};
 use matato_testing::{
     describe,
     execution::{self, Bindings, ExecuteRequest, Selector},
-    planning::{self, PlanOutcome},
 };
-use std::{env, io, path::Path, process::ExitCode};
+use std::{env, path::Path, process::ExitCode};
 
 fn main() -> ExitCode {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
@@ -29,18 +28,17 @@ fn dispatch(command: Command<'_>) -> Result<u8, &'static str> {
             println!("{}", cli_args::USAGE);
             Ok(0)
         }
-        Command::Describe { root, id } => {
-            print!("{}", describe::run(Path::new(root), id)?);
+        Command::Describe(id) => {
+            print!("{}", describe::run(Path::new("."), id)?);
             Ok(0)
         }
         Command::Execute(args) => execute(args),
-        Command::Plan { root, input } => plan(Path::new(root), input),
     }
 }
 
 fn execute(args: ExecuteArgs<'_>) -> Result<u8, &'static str> {
     let request = ExecuteRequest {
-        root: args.root.into(),
+        root: ".".into(),
         selector: Selector::parse(args.selector)?,
         bindings: Bindings {
             profile: args.profile.map(str::to_owned),
@@ -48,42 +46,11 @@ fn execute(args: ExecuteArgs<'_>) -> Result<u8, &'static str> {
             fixture: args.fixture.map(str::to_owned),
         },
     };
-    print_output(execution::run_with_terminal(request, args.verbose)?)
-}
-
-fn print_output(output: execution::Output) -> Result<u8, &'static str> {
+    let output = execution::run_with_terminal(request, args.verbose)?;
     println!(
         "{}\n\n{}",
         output.summary.trim_end(),
         output.report.trim_end()
     );
     Ok(output.code)
-}
-
-fn plan(root: &Path, input: PlanInput<'_>) -> Result<u8, &'static str> {
-    let outcome = match input {
-        PlanInput::Request(request) => {
-            let adapter = env::var_os("MATATO_PLANNER");
-            planning::plan(root, &request, adapter.as_deref().map(Path::new))?
-        }
-        PlanInput::DraftStdin => PlanOutcome::Pending(planning::stage(root, io::stdin().lock())?),
-        PlanInput::Verify { id, policy } => {
-            return print_output(planning::verify(root, id, Path::new(policy))?);
-        }
-        PlanInput::Revise(id) => PlanOutcome::Pending(planning::revise(root, id)?),
-    };
-    Ok(match outcome {
-        PlanOutcome::Pending(id) => {
-            println!(
-                "Staged draft: {id}\nNo replay or publication. Verification requires an independent operator fixture policy."
-            );
-            2
-        }
-        PlanOutcome::MissingPlanner => {
-            eprintln!(
-                "Planning unavailable: configure MATATO_PLANNER with an absolute executable path."
-            );
-            2
-        }
-    })
 }

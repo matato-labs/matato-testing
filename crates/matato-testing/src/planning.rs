@@ -10,7 +10,6 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 
 const MAX_DRAFT: u64 = 4 * 1024 * 1024;
@@ -48,26 +47,6 @@ struct Staged {
     retry: Option<String>,
 }
 
-pub enum PlanOutcome {
-    Pending(String),
-    MissingPlanner,
-}
-
-/// Pass the configured absolute adapter path explicitly; do not search for one.
-pub fn plan(root: &Path, request: &str, adapter: Option<&Path>) -> PlanResult<PlanOutcome> {
-    let root = git_root(root)?;
-    if request.trim().is_empty() {
-        return Err("plan requires a nonblank request");
-    }
-    let Some(adapter) = adapter else {
-        return Ok(PlanOutcome::MissingPlanner);
-    };
-    let Some(draft) = ask_adapter(&root, request, adapter)? else {
-        return Ok(PlanOutcome::MissingPlanner);
-    };
-    stage_draft(&root, draft, None).map(PlanOutcome::Pending)
-}
-
 pub fn stage(root: &Path, input: impl Read) -> PlanResult<String> {
     let root = git_root(root)?;
     stage_draft(&root, decode_draft(input)?, None)
@@ -92,77 +71,6 @@ fn read_bounded(input: impl Read, limit: u64) -> PlanResult<Vec<u8>> {
         return Err("draft bundle is too large");
     }
     Ok(bytes)
-}
-
-fn ask_adapter(root: &Path, request: &str, adapter: &Path) -> PlanResult<Option<Draft>> {
-    if !adapter.is_absolute() {
-        return Err("configure an absolute planning adapter executable path");
-    }
-    #[cfg(not(target_os = "linux"))]
-    return Err("local planning adapter requires Linux");
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::process::CommandExt;
-        let mut command = Command::new(adapter);
-        command
-            .current_dir(root)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        // SAFETY: setsid is async-signal-safe. Detaching removes access to this
-        // invocation's controlling terminal, not general filesystem access.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    Err(io::Error::last_os_error())
-                } else {
-                    Ok(())
-                }
-            });
-        }
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                return Ok(None);
-            }
-            Err(_) => return Err("cannot start configured planning adapter"),
-        };
-        let result = (|| {
-            #[derive(Serialize)]
-            struct Request<'a> {
-                version: u32,
-                request: &'a str,
-            }
-            serde_json::to_writer(
-                child.stdin.take().expect("piped input"),
-                &Request {
-                    version: 1,
-                    request,
-                },
-            )
-            .map_err(|_| "cannot send request to planning adapter")?;
-            read_draft_bytes(child.stdout.take().expect("piped output"))
-        })();
-        if result.is_err() {
-            let _ = child.kill();
-        }
-        let status = child
-            .wait()
-            .map_err(|_| "cannot wait for planning adapter")?;
-        let bytes = result?;
-        if !status.success() {
-            return Err("planning adapter failed");
-        }
-        serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|_| "invalid draft bundle")
-    }
 }
 
 fn stage_draft(root: &Path, mut draft: Draft, retry: Option<String>) -> PlanResult<String> {
