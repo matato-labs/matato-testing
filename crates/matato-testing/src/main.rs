@@ -37,20 +37,16 @@ fn dispatch(command: Command<'_>) -> Result<u8, &'static str> {
 }
 
 fn execute(args: ExecuteArgs<'_>) -> Result<u8, &'static str> {
-    let output = if let Some(digest) = args.baseline {
-        execution::run_approved(Path::new("."), args.selector, digest, args.verbose)?
-    } else {
-        let request = ExecuteRequest {
-            root: ".".into(),
-            selector: Selector::parse(args.selector)?,
-            bindings: Bindings {
-                profile: args.profile.map(str::to_owned),
-                url: args.url.map(str::to_owned),
-                fixture: args.fixture.map(str::to_owned),
-            },
-        };
-        execution::run_with_terminal(request, args.verbose)?
+    let request = ExecuteRequest {
+        root: ".".into(),
+        selector: Selector::parse(args.selector)?,
+        bindings: Bindings {
+            profile: args.profile.map(str::to_owned),
+            url: args.url.map(str::to_owned),
+            fixture: args.fixture.map(str::to_owned),
+        },
     };
+    let output = execution::run_with_terminal(request, args.verbose)?;
     println!(
         "{}\n\n{}",
         output.summary.trim_end(),

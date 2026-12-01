@@ -2,8 +2,7 @@
 
 pub const USAGE: &str = "Usage:
   matato-testing describe <suite-or-scenario-id>
-  matato-testing execute <id|'*'> [--profile <id>] [--url <base-url>] [--fixture <id>] [--verbose]
-  matato-testing execute <suite-id> --approve-baseline <sha256> [--verbose]";
+  matato-testing execute <id|'*'> [--profile <id>] [--url <base-url>] [--fixture <id>] [--verbose]";
 
 pub enum Command<'a> {
     Help,
@@ -17,7 +16,6 @@ pub struct ExecuteArgs<'a> {
     pub url: Option<&'a str>,
     pub fixture: Option<&'a str>,
     pub verbose: bool,
-    pub baseline: Option<&'a str>,
 }
 
 pub fn parse<'a>(args: &[&'a str]) -> Result<Command<'a>, &'static str> {
@@ -36,7 +34,6 @@ fn execute<'a>(selector: &'a str, flags: &[&'a str]) -> Result<ExecuteArgs<'a>, 
     let mut url = None;
     let mut fixture = None;
     let mut verbose = false;
-    let mut baseline = None;
     let mut flags = flags.iter().copied();
     while let Some(flag) = flags.next() {
         if flag == "--verbose" {
@@ -49,7 +46,6 @@ fn execute<'a>(selector: &'a str, flags: &[&'a str]) -> Result<ExecuteArgs<'a>, 
             "--profile" => &mut profile,
             "--url" => &mut url,
             "--fixture" => &mut fixture,
-            "--approve-baseline" => &mut baseline,
             _ => return Err("unexpected execute argument; quote '*' to pass a literal wildcard"),
         };
         let invalid = "each execute option requires one nonempty value and can appear only once";
@@ -61,24 +57,11 @@ fn execute<'a>(selector: &'a str, flags: &[&'a str]) -> Result<ExecuteArgs<'a>, 
             return Err(invalid);
         }
     }
-    if let Some(digest) = baseline {
-        if selector == "*" || profile.is_some() || url.is_some() || fixture.is_some() {
-            return Err("baseline approval requires one suite ID and no binding overrides");
-        }
-        if digest.len() != 64
-            || !digest
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            return Err("baseline approval requires a lowercase SHA-256 digest");
-        }
-    }
     Ok(ExecuteArgs {
         selector,
         profile,
         url,
         fixture,
         verbose,
-        baseline,
     })
 }

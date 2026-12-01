@@ -32,33 +32,30 @@ struct Project {
 impl Project {
     fn new(listener: &TcpListener) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let url = format!("http://{}/", listener.local_addr().unwrap());
-        let project = Self { dir, url };
-        project.git(&["init", "-q"]);
-        project.git(&[
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
             "commit",
             "--no-verify",
             "--allow-empty",
             "-qm",
             "Synthetic project",
         ]);
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let project = Self { dir, url };
         project.policy(json!({"url":project.url,"get":["/health"],"resources":{"/widgets":"/id"}}));
         project
-    }
-
-    fn git(&self, args: &[&str]) {
-        let output = Command::new("git")
-            .current_dir(self.dir.path())
-            .args([
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
     }
 
     fn path(&self, relative: &str) -> PathBuf {
@@ -117,11 +114,13 @@ fn change_manifest(draft: &mut Value, change: impl FnOnce(&mut Value)) {
     draft["files"]["suite.json"]["content"] = json!(manifest.to_string());
 }
 
-fn trace(output: Output, code: i32) -> String {
+fn read_report(output: Output, code: i32) -> (PathBuf, String) {
     assert_eq!(output.status.code(), Some(code), "{output:?}");
-    let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains("Status: .matato-testing/results/status.json"));
-    text
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let (path, json) = report_from_text(&stdout);
+    assert!(path.ends_with(".matato-testing/results/latest.json"));
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["version"], 1);
+    (path, stdout)
 }
 
 fn report_from_text(stdout: &str) -> (PathBuf, String) {
@@ -232,7 +231,7 @@ fn publishes_exact_full_pass_and_replays_without_policy() {
     let id = project.stage(&draft);
     assert!(!project.path(SUITE).exists());
     let execute = |url: &str| project.cli(&["execute", "widget-check", "--url", url, "--verbose"]);
-    trace(execute(&project.url), 3);
+    read_report(execute(&project.url), 3);
     let second = project.stage(&draft);
     let server = fixture(listener, [HEALTH, CREATE, DELETE].repeat(3), |_| {});
     let (path, report) = project.verify(&id, 0);
@@ -268,19 +267,22 @@ fn publishes_exact_full_pass_and_replays_without_policy() {
             .to_str()
             .unwrap()
     );
-    trace(execute("http://127.0.0.1:1/"), 2);
+    read_report(execute("http://127.0.0.1:1/"), 2);
     let (collision, _) = project.verify(&second, 3);
     assert_ne!(collision, path);
     assert_eq!(fs::read(&sidecar_path).unwrap(), verification);
     fs::remove_file(project.path("fixture.json")).unwrap();
-    assert!(trace(execute(&project.url), 0).contains("Scenario widget: pass"));
+    let (_, report) = read_report(execute(&project.url), 0);
+    assert!(report.contains("Scenario widget: pass"));
     assert!(!server.join().unwrap(), "fixture still has an owned widget");
     let mut tampered_receipt = receipt;
     tampered_receipt["fixture_policy"] = json!("0".repeat(64));
     fs::write(&sidecar_path, tampered_receipt.to_string()).unwrap();
-    assert!(trace(execute(&project.url), 2).contains("invalid or mismatched suite verification"));
+    let (_, report) = read_report(execute(&project.url), 2);
+    assert!(report.contains("invalid or mismatched suite verification"));
     fs::remove_file(sidecar_path).unwrap();
-    assert!(trace(execute(&project.url), 2).contains("verification evidence required"));
+    let (_, report) = read_report(execute(&project.url), 2);
+    assert!(report.contains("verification evidence required"));
 }
 
 #[test]
@@ -313,7 +315,7 @@ fn retired_manifests_do_not_reach_replay_or_stage() {
         fs::write(&path, manifest).unwrap();
         let mut args = vec!["execute", "widget-check"];
         args.extend(binding);
-        let report = trace(project.cli(&args), 2);
+        let (_, report) = read_report(project.cli(&args), 2);
         assert!(
             report.contains("invalid or unsupported suite manifest"),
             "{report}"
@@ -381,7 +383,7 @@ fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
             write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
         }
     });
-    let report = trace(project.cli(&["execute", "*", "--verbose"]), 0);
+    let (_, report) = read_report(project.cli(&["execute", "*", "--verbose"]), 0);
     assert!(report.contains("Scenario publish-and-poll: pass"));
     assert!(!report.contains("test-only-secret"));
     assert_eq!(fs::read_dir(project.path(SUITE)).unwrap().count(), 1);
@@ -409,117 +411,11 @@ fn an_unmet_poll_fails_at_the_deadline_without_running_later_steps() {
         vec![Exchange("GET /jobs/current", 200, "pending")],
         |_| {},
     );
-    let report = trace(project.cli(&["execute", "widget-check", "--verbose"]), 1);
+    let (_, report) = read_report(project.cli(&["execute", "widget-check", "--verbose"]), 1);
     assert!(report.contains("Scenario work: fail"));
     assert!(report.contains("Step widget-check/work/next (replay): not_run"));
     server.join().unwrap();
     unreachable_before_replay(listener);
-}
-
-fn write_candidate(path: &Path, suite: &Value) -> String {
-    let manifest = suite.to_string();
-    fs::write(path, &manifest).unwrap();
-    ring::digest::digest(&ring::digest::SHA256, manifest.as_bytes())
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-#[test]
-fn a_verified_baseline_tracks_regressions_until_recovery_or_replan() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let project = Project::new(&listener);
-    let results = project.path(".matato-testing/results");
-    let candidate = results.join("candidates/widget-check.json");
-    let suite_path = project.path(&format!("{SUITE}/suite.json"));
-    let baseline_path = project.path(&format!("{SUITE}/baseline.json"));
-    let mut suite = json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
-        "scenarios":[{"id":"work","steps":[
-            {"id":"ready","method":"GET","path":"/health","status":200,"precondition":true},
-            {"id":"response","method":"GET","path":"/work","status":200}]},
-            {"id":"other","steps":[{"id":"other","method":"GET","path":"/other","status":200}]}]
-    });
-    fs::create_dir_all(candidate.parent().unwrap()).unwrap();
-    let stage = |suite: &Value| write_candidate(&candidate, suite);
-    let approve =
-        |digest: &str| project.cli(&["execute", "widget-check", "--approve-baseline", digest]);
-    let status = || {
-        serde_json::from_slice::<Value>(&fs::read(results.join("status.json")).unwrap()).unwrap()
-    };
-    let serve = |exchanges: Vec<Exchange>, run: &dyn Fn() -> Output, code| {
-        let server = fixture(listener.try_clone().unwrap(), exchanges, |_| {});
-        let text = trace(run(), code);
-        server.join().unwrap();
-        text
-    };
-    let work = |status| Exchange("GET /work", status, "");
-    let other = Exchange("GET /other", 200, "");
-
-    let approval = stage(&suite);
-    assert_eq!(approve(&"0".repeat(64)).status.code(), Some(3));
-    assert!(!suite_path.exists());
-    let after_approval = serve(vec![HEALTH, work(200), other], &|| approve(&approval), 0);
-    assert!(after_approval.contains("Baseline saved for widget-check"));
-    let original = fs::read(&baseline_path).unwrap();
-    assert_eq!(
-        serde_json::from_slice::<Value>(&original).unwrap()["scenarios"],
-        json!(["work", "other"])
-    );
-    assert_eq!(
-        fs::read(&suite_path).unwrap(),
-        fs::read(&candidate).unwrap()
-    );
-    project.git(&["check-ignore", ".matato-testing/results/status.json"]);
-    project.git(&["add", SUITE]);
-    project.git(&["commit", "-qm", "Save plan and baseline"]);
-
-    let execute = || project.cli(&["execute", "work"]);
-    let failed = serve(vec![HEALTH, work(500)], &execute, 1);
-    assert!(failed.contains("Regression: widget-check/work"));
-    let scenario = |id: &str| status()["suites"]["widget-check"]["scenarios"][id].clone();
-    let regression = scenario("work")["regression"].clone();
-    assert_eq!(regression["failing_step"], "response");
-    assert_eq!(scenario("other")["latest"]["status"], "pass");
-    assert_eq!(fs::read(&baseline_path).unwrap(), original);
-
-    serve(vec![Exchange("GET /health", 503, "")], &execute, 2);
-    assert_eq!(scenario("work")["latest"]["status"], "blocked");
-    assert_eq!(scenario("work")["regression"], regression);
-
-    let alternate = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", alternate.local_addr().unwrap());
-    let server = fixture(alternate, vec![HEALTH, work(200)], |_| {});
-    trace(project.cli(&["execute", "work", "--url", &url]), 0);
-    server.join().unwrap();
-    assert_eq!(scenario("work")["latest"]["baseline_match"], false);
-    assert_eq!(scenario("work")["regression"], regression);
-
-    serve(vec![HEALTH, work(200)], &execute, 0);
-    assert!(scenario("work")["regression"].is_null());
-    serve(vec![HEALTH, work(500)], &execute, 1);
-    suite["scenarios"][0]["steps"][1]["status"] = json!(201);
-    let revised = stage(&suite);
-    serve(vec![HEALTH, work(500), other], &|| approve(&revised), 1);
-    assert_eq!(fs::read(&baseline_path).unwrap(), original);
-    assert_ne!(
-        fs::read(&suite_path).unwrap(),
-        fs::read(&candidate).unwrap()
-    );
-    assert!(!scenario("work")["regression"].is_null());
-    assert_eq!(status()["candidates"]["widget-check"]["status"], "fail");
-
-    suite["scenarios"][0]["steps"][1]["status"] = json!(202);
-    let next = stage(&suite);
-    serve(vec![HEALTH, work(202), other], &|| approve(&next), 0);
-    assert_ne!(fs::read(&baseline_path).unwrap(), original);
-    assert_eq!(
-        fs::read(&suite_path).unwrap(),
-        fs::read(&candidate).unwrap()
-    );
-    assert_eq!(scenario("work")["latest"]["status"], "pass");
-    assert!(scenario("work")["regression"].is_null());
-    assert!(!results.join("runs").exists());
 }
 
 #[test]

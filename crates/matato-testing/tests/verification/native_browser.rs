@@ -100,9 +100,9 @@ fn browser_staged_and_saved_replay_use_operator_scope_and_application_state_evid
             "--verbose",
         ])
     };
-    let report = trace(execute(), 0);
+    let (_, report) = read_report(execute(), 0);
     assert!(report.contains("fixture-cleanup (cleanup): pass"));
-    let report = trace(execute(), 2);
+    let (_, report) = read_report(execute(), 2);
     assert!(report.contains("Scenario widget: blocked"));
     assert!(report.contains("fixture-cleanup (cleanup): pass"));
     server.join().unwrap();

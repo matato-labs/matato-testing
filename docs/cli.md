@@ -10,13 +10,12 @@ New HTTP and WebSocket scenarios use one `suite.json`. The config describes the 
 
 ## Write an HTTP suite
 
-To establish a baseline, use `/matato-testing plan <request>` in Pi and review the exact candidate and target before you approve its first run. See [Establish or replace a baseline](#establish-or-replace-a-baseline).
-
-To run without a baseline, write [one HTTP config](http-suites.md) at `.matato-testing/suites/<suite-id>/suite.json`, then run `matato-testing execute <suite-id>`. No verification receipt or fixture policy is required. Only run trusted configs: requests can change the target.
+1. Use `/matato-testing plan <request>` in Pi, or write [one HTTP config](http-suites.md) at `.matato-testing/suites/<suite-id>/suite.json`.
+2. Run `matato-testing execute <suite-id>` from the project root. No verification receipt or fixture policy is required. Only run trusted configs: requests can change the target.
 
 ## Library-only verification
 
-The CLI does not stage, verify, or revise policy-gated drafts. This workflow is available through the Rust library for policy-gated HTTP, read-only browser, or pinned command suites. Existing verified suites still work with `describe` and `execute`.
+The CLI does not stage, verify, or revise drafts. This workflow is available through the Rust library for policy-gated HTTP, read-only browser, or pinned command suites. Existing verified suites still work with `describe` and `execute`.
 
 Use `planning::stage` with the draft bundle below, then `planning::verify` with a separate [operator policy](#operator-fixture-policy). Run verification only with explicit authorization for the fixture and scope. Only a full pass with required cleanup writes the suite and its `verification.json` receipt.
 
@@ -91,7 +90,7 @@ matato-testing describe publish-and-poll
 matato-testing describe job-check
 ```
 
-In Pi, use `/matato-testing describe <id>`. The command reads only the saved manifest. It requires no target binding and creates no report. It shows the scenario description and an ordered table of step descriptions. Execution and status omit these descriptions.
+In Pi, use `/matato-testing describe <id>`. The command reads only the saved manifest. It requires no target binding and creates no report. It shows the scenario description and an ordered table of step descriptions. Execution and reports omit these descriptions.
 
 ## Execute
 
@@ -111,22 +110,9 @@ matato-testing execute '*' --url http://127.0.0.1:18765
 
 In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the same options. Replay does not call an agent, edit assertions, or retry. Quote `'*'` in a shell. Wildcard runs in suite-ID order, includes direct HTTP suites, and skips verified suites that lack binding options. Invalid suites or no eligible suites block.
 
-### Establish or replace a baseline
+### Reports
 
-For a direct HTTP or WebSocket suite, stage the proposed manifest at `.matato-testing/results/candidates/<suite-id>.json`. Review its exact contents and every target it will contact. After approval, pass the SHA-256 digest of those exact bytes:
-
-```sh
-sha256sum .matato-testing/results/candidates/health-check.json
-matato-testing execute health-check --approve-baseline <approved-sha256>
-```
-
-This mode accepts one suite ID and no binding overrides. It runs the whole candidate once. A full pass with successful required cleanup saves `suite.json` and `baseline.json` under `.matato-testing/suites/<suite-id>/`. Commit both together. Use the same ID when you approve a replan. A failed or blocked candidate leaves the saved plan and baseline unchanged.
-
-### Current status
-
-The terminal shows the verdict, first issue, and open regressions. Add `--verbose` for the step trace. The CLI writes one redacted, Git-ignored `.matato-testing/results/status.json` instead of a report for each run. A scenario-only run leaves sibling results unchanged. Existing reports stay untouched.
-
-A regression is an assertion failure for a scenario that passed in the active baseline on the same suite revision and effective target. If there is no matching baseline, the CLI records the result without marking it as a regression. A blocked run or a run on a different target cannot clear an open regression. A comparable pass or an approved, passing replan clears it. Regular runs do not change tracked baselines. Policy-gated Rust library verification retains its own report as publication evidence.
+The terminal shows a scenario table and the first issue, if any. Add `--verbose` to `execute` for the step trace. Each run replaces `.matato-testing/results/latest.json` with a redacted snapshot of its verdict, scenarios, and Git provenance. A partial run replaces the previous snapshot, too. The snapshot does not contain step traces, screenshots, baselines, or regression history. If saving fails, use the terminal result, not an earlier snapshot. Rust library verification still writes a separate Markdown report.
 
 | Exit | Result |
 | --- | --- |

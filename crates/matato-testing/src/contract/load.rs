@@ -94,7 +94,7 @@ pub(crate) fn normalized(path: &str) -> bool {
         && !path.split('/').any(|part| matches!(part, "" | "." | ".."))
 }
 
-pub(crate) fn real_path(root: &Path, relative: &str, directory: bool) -> io::Result<PathBuf> {
+pub(super) fn real_path(root: &Path, relative: &str, directory: bool) -> io::Result<PathBuf> {
     if !normalized(relative) {
         return Err(io::Error::other("expected normalized relative path"));
     }
@@ -417,19 +417,11 @@ fn verify_receipt(
     Ok(())
 }
 
-pub(crate) fn direct_candidate(bytes: &[u8], id: &str) -> Result<Resolved, &'static str> {
-    let h = identity(bytes, id)?;
-    if !h.direct_http {
-        return Err("baseline candidates must be direct HTTP or WebSocket suites");
-    }
-    super::http::resolve_direct(load_http(bytes, &h, id)?, None)
-}
-
 pub(crate) fn preflight(
     root: &Path,
     id: &str,
     bindings: &Bindings,
-) -> Result<(Resolved, Option<String>), &'static str> {
+) -> Result<Resolved, &'static str> {
     validate_id(id).map_err(|_| "invalid suite ID")?;
     let bytes = manifest(root, id)?;
     let h = identity(&bytes, id)?;
@@ -440,8 +432,7 @@ pub(crate) fn preflight(
             return Err("direct HTTP suites do not use a sidecar");
         }
         let suite = load_http(&bytes, &h, id)?;
-        let resolved = super::http::resolve_direct(suite, bindings.url.as_deref())?;
-        return Ok((resolved, Some(super::sha256(&bytes))));
+        return super::http::resolve_direct(suite, bindings.url.as_deref());
     }
     let mut binding = match h.kind {
         Kind::Command => Binding::Command {
@@ -469,7 +460,7 @@ pub(crate) fn preflight(
     let inputs = Inputs::saved(root);
     let (resolved, required) = materialize(&inputs, id, &bytes, &h, &binding)?;
     verify_receipt(&inputs, id, &approval, &policy, (&bytes, required))?;
-    Ok((resolved, None))
+    Ok(resolved)
 }
 
 fn program_name(command: &CommandSpec) -> Result<String, String> {

@@ -111,11 +111,11 @@ fn pinned_command_runs_with_owned_cleanup_and_same_saved_environment() {
             "--verbose",
         ])
     };
-    let report = trace(execute(), 0);
+    let (_, report) = read_report(execute(), 0);
     assert!(report.contains("runtime/stop (cleanup): pass"));
     assert!(!project.path(STATE).exists());
     fs::write(project.path(INPUT), "changed\n").unwrap();
-    let report = trace(execute(), 2);
+    let (_, report) = read_report(execute(), 2);
     assert!(report.contains("invalid or mismatched suite verification"));
     assert!(!project.path(STATE).exists());
 }

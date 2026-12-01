@@ -1,7 +1,6 @@
 //! Select saved work, dispatch deterministic adapters and finalize local reports.
 
 pub use crate::contract::{Bindings, Resolved, Selection, Selector};
-mod current;
 use crate::{
     contract::{self, Cleanup, LoadedSuite, RuntimeProfile, Status},
     evidence::{
@@ -12,7 +11,6 @@ use crate::{
     report::{self, BindingLabel, RunSummary, SuiteRow},
     runtime::{self, Runtime},
 };
-pub use current::{run_approved, run_with_terminal};
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -51,13 +49,6 @@ impl Execution {
     pub fn execute<T>(
         &self,
         mut dispatch: impl FnMut(Resolved, &str) -> Observed<T>,
-    ) -> Result<Schedule<'_, T>, &'static str> {
-        self.execute_identified(|suite, _, run_id| dispatch(suite, run_id))
-    }
-
-    fn execute_identified<T>(
-        &self,
-        mut dispatch: impl FnMut(Resolved, Option<String>, &str) -> Observed<T>,
     ) -> Result<Schedule<'_, T>, &'static str> {
         let selection = self.selection.as_ref().map_err(|error| *error)?;
         let wildcard = matches!(self.selector, Selector::All);
@@ -111,7 +102,7 @@ impl Execution {
         &self,
         item: &Selection,
         wildcard: bool,
-        dispatch: &mut impl FnMut(Resolved, Option<String>, &str) -> Observed<T>,
+        dispatch: &mut impl FnMut(Resolved, &str) -> Observed<T>,
     ) -> Result<Disposition<T>, &'static str> {
         if runtime::is_cancelled() {
             return Ok(Disposition::NotRun);
@@ -131,11 +122,10 @@ impl Execution {
         if !wildcard && self.bindings.unused(identity.kind) {
             return Err("unused binding option for selected suite");
         }
-        let (mut suite, manifest) =
-            match contract::preflight(&self.root, &item.suite, &self.bindings) {
-                Ok(suite) => suite,
-                Err(error) => return Ok(Disposition::Blocked(error)),
-            };
+        let mut suite = match contract::preflight(&self.root, &item.suite, &self.bindings) {
+            Ok(suite) => suite,
+            Err(error) => return Ok(Disposition::Blocked(error)),
+        };
         if let Some(id) = &item.scenario
             && !retain_scenario(&mut suite, id)
         {
@@ -146,11 +136,7 @@ impl Execution {
         if runtime::is_cancelled() {
             return Ok(Disposition::NotRun);
         }
-        Ok(Disposition::Observed(dispatch(
-            suite,
-            manifest,
-            &self.run_id,
-        )))
+        Ok(Disposition::Observed(dispatch(suite, &self.run_id)))
     }
 }
 
@@ -207,6 +193,24 @@ pub fn run(request: ExecuteRequest) -> Result<Output, &'static str> {
     run_with_terminal(request, false)
 }
 
+pub fn run_with_terminal(request: ExecuteRequest, verbose: bool) -> Result<Output, &'static str> {
+    let execution = Execution::open(request)?;
+    run_report(
+        &execution.root,
+        &execution.run_id,
+        execution.selector.label(),
+        ReportKind::Latest { verbose },
+        |run, evidence| match execution.execute(|suite, run_id| dispatch(suite, run_id, evidence)) {
+            Ok(schedule) => {
+                run.verdict = schedule.verdict;
+                run.diagnostic = schedule.diagnostic.map(safe_diagnostic);
+                run.suites = schedule.rows.into_iter().map(suite_row).collect();
+            }
+            Err(error) => run.runner_error = Some(safe_diagnostic(error)),
+        },
+    )
+}
+
 pub(crate) fn run_candidate(
     root: &Path,
     run_id: &str,
@@ -214,54 +218,45 @@ pub(crate) fn run_candidate(
     suite: Result<Resolved, Diagnostic>,
     still_current: impl Fn() -> bool,
 ) -> Result<Output, &'static str> {
-    run_report(root, run_id, selector, |run, evidence| {
-        observe_candidate(run, evidence, run_id, suite, still_current);
-    })
-}
-
-fn observe_candidate(
-    run: &mut RunSummary,
-    evidence: &mut Evidence,
-    run_id: &str,
-    suite: Result<Resolved, Diagnostic>,
-    still_current: impl Fn() -> bool,
-) {
-    #[cfg(target_os = "linux")]
-    if runtime::install_ctrl_c_handler().is_err() {
-        run.runner_error = Some(Diagnostic::SupervisionFailed);
-        return;
-    }
-    let suite = match suite {
-        Ok(pair) => pair,
-        Err(error) => {
-            run.diagnostic = Some(error);
+    let kind = ReportKind::Verification;
+    run_report(root, run_id, selector, kind, |run, evidence| {
+        #[cfg(target_os = "linux")]
+        if runtime::install_ctrl_c_handler().is_err() {
+            run.runner_error = Some(Diagnostic::SupervisionFailed);
             return;
         }
-    };
-    if !still_current() {
-        run.diagnostic = Some(Diagnostic::StaleCandidate);
-        return;
-    }
-    let (id, count, required) = candidate_coverage(&suite);
-    let selection = Selection {
-        suite: id.into(),
-        scenario: None,
-    };
-    let start = Instant::now();
-    let observed = dispatch(suite, run_id, evidence);
-    let mut row = suite_row(Row {
-        selection: &selection,
-        disposition: Disposition::Observed(observed),
-        elapsed: Some(start.elapsed()),
-    });
-    let diagnostic = candidate_diagnostic(&row, count, required, still_current());
-    run.verdict = row.verdict.unwrap_or(Status::Blocked);
-    if let Some(error) = diagnostic {
-        run.diagnostic = Some(error);
-        run.verdict = Status::Blocked;
-        row.verdict = Some(Status::Blocked);
-    }
-    run.suites.push(row);
+        let suite = match suite {
+            Ok(pair) => pair,
+            Err(error) => {
+                run.diagnostic = Some(error);
+                return;
+            }
+        };
+        if !still_current() {
+            run.diagnostic = Some(Diagnostic::StaleCandidate);
+            return;
+        }
+        let (id, count, required) = candidate_coverage(&suite);
+        let selection = Selection {
+            suite: id.into(),
+            scenario: None,
+        };
+        let start = Instant::now();
+        let observed = dispatch(suite, run_id, evidence);
+        let mut row = suite_row(Row {
+            selection: &selection,
+            disposition: Disposition::Observed(observed),
+            elapsed: Some(start.elapsed()),
+        });
+        let diagnostic = candidate_diagnostic(&row, count, required, still_current());
+        run.verdict = row.verdict.unwrap_or(Status::Blocked);
+        if let Some(error) = diagnostic {
+            run.diagnostic = Some(error);
+            run.verdict = Status::Blocked;
+            row.verdict = Some(Status::Blocked);
+        }
+        run.suites.push(row);
+    })
 }
 
 fn candidate_coverage(suite: &Resolved) -> (&str, usize, bool) {
@@ -298,32 +293,24 @@ fn candidate_diagnostic(
     }
 }
 
+enum ReportKind {
+    Latest { verbose: bool },
+    Verification,
+}
+
 fn run_report(
     root: &Path,
     run_id: &str,
     selector: &str,
+    kind: ReportKind,
     perform: impl FnOnce(&mut RunSummary, &mut Evidence),
 ) -> Result<Output, &'static str> {
-    let mut evidence = Evidence::open(root, run_id)
-        .map_err(|_| "could not create a fresh report directory; no replay attempted")?;
-    let run = observe(root, run_id, selector, &mut evidence, perform);
-    let summary = report::terminal_overview(&run, Some(&evidence));
-    let saved = report::finish(evidence, &run);
-    Ok(Output {
-        code: exit_code(&run, saved.is_err()),
-        summary,
-        report: report::terminal_report(saved.as_deref()),
-    })
-}
-
-fn observe(
-    root: &Path,
-    run_id: &str,
-    selector: &str,
-    evidence: &mut Evidence,
-    perform: impl FnOnce(&mut RunSummary, &mut Evidence),
-) -> RunSummary {
     let started = Instant::now();
+    let mut evidence = match kind {
+        ReportKind::Latest { .. } => Evidence::transient(run_id),
+        ReportKind::Verification => Evidence::open(root, run_id)
+            .map_err(|_| "could not create a fresh report directory; no replay attempted")?,
+    };
     let before = report::safe_revision(root);
     let mut run = RunSummary {
         run_id: SafeLabel::id(run_id),
@@ -337,22 +324,32 @@ fn observe(
         runner_error: before.err(),
     };
     if run.runner_error.is_none() {
-        perform(&mut run, evidence);
+        perform(&mut run, &mut evidence);
         match report::safe_revision(root) {
             Ok(after) => run.end_revision = Some(after),
             Err(error) => run.runner_error = Some(error),
         }
     }
     run.elapsed = started.elapsed();
-    run
-}
-
-fn exit_code(run: &RunSummary, write_error: bool) -> u8 {
-    if write_error || run.runner_error.is_some() {
+    let summary = if matches!(kind, ReportKind::Latest { verbose: true }) {
+        report::terminal_run(&run, Some(&evidence))
+    } else {
+        report::terminal_overview(&run, Some(&evidence))
+    };
+    let saved = match kind {
+        ReportKind::Latest { .. } => report::finish_latest(root, &run, &evidence),
+        ReportKind::Verification => report::finish(evidence, &run),
+    };
+    let code = if saved.is_err() || run.runner_error.is_some() {
         3
     } else {
         run.verdict.exit_code()
-    }
+    };
+    Ok(Output {
+        code,
+        summary,
+        report: report::terminal_report(saved.as_deref()),
+    })
 }
 
 fn safe_diagnostic(error: &'static str) -> Diagnostic {

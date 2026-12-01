@@ -16,8 +16,8 @@ use std::{
 };
 
 pub(crate) use load::{
-    Binding, Inputs, Kind, direct_candidate, normalized, preflight, real_path, saved_identity,
-    validate_candidate, verified_candidate,
+    Binding, Inputs, Kind, normalized, preflight, saved_identity, validate_candidate,
+    verified_candidate,
 };
 pub use load::{Bindings, Resolved};
 pub use result::{Cleanup, Revision, ScenarioResult, Status};
@@ -87,14 +87,6 @@ const SUITES: &str = ".matato-testing/suites";
 
 pub(crate) fn suite_dir(id: &str) -> String {
     format!("{SUITES}/{id}")
-}
-
-pub(crate) fn sha256(bytes: &[u8]) -> String {
-    ring::digest::digest(&ring::digest::SHA256, bytes)
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 pub(crate) fn nonce() -> Result<String, &'static str> {

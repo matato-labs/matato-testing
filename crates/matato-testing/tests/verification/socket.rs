@@ -78,7 +78,7 @@ fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_even
     let output = project.cli(&["execute", "widget-check", "--verbose"]);
     let terminal = std::str::from_utf8(&output.stdout).unwrap();
     assert!(!terminal.contains("published widget") && !terminal.contains("Match the result"));
-    let report = trace(output, 0);
+    let (_, report) = read_report(output, 0);
     assert!(!report.contains("published widget") && !report.contains("Match the result"));
     assert!(report.contains("Scenario publish-and-consume: pass"));
     assert!(report.contains("websocket: Receive"));
@@ -153,7 +153,7 @@ fn websocket_wait_fails_at_the_deadline_and_drops_the_connection() {
             ))
         ));
     });
-    let report = trace(project.cli(&["execute", "widget-check", "--verbose"]), 1);
+    let (_, report) = read_report(project.cli(&["execute", "widget-check", "--verbose"]), 1);
     assert!(report.contains("Scenario stream: fail"));
     assert!(report.contains("Step widget-check/stream/next (replay): not_run"));
     server.join().unwrap();

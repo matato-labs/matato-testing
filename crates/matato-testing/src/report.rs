@@ -189,7 +189,60 @@ pub fn finish(evidence: Evidence, run: &RunSummary) -> Result<PathBuf, ReportErr
     evidence.commit(&text)
 }
 
-pub(crate) fn status(status: StepStatus) -> &'static str {
+pub(crate) fn finish_latest(
+    root: &Path,
+    run: &RunSummary,
+    evidence: &Evidence,
+) -> Result<PathBuf, ReportError> {
+    use serde_json::json;
+
+    let revision = |value: &SafeRevision| {
+        json!({
+            "commit": value.commit(), "branch": value.branch.as_ref().map(SafeLabel::as_str), "clean": value.clean,
+        })
+    };
+    let suites: Vec<_> = run
+        .suites
+        .iter()
+        .map(|suite| {
+            let scenarios: Vec<_> = suite
+                .scenarios
+                .iter()
+                .map(|scenario| {
+                    json!({
+                        "id": scenario.id.as_str(),
+                        "status": status(scenario.status),
+                        "failing_step": scenario.failing_step.as_ref().map(SafeLabel::as_str),
+                        "detail": scenario.detail.map(|detail| detail.to_string()),
+                    })
+                })
+                .collect();
+            json!({
+                "id": suite.id.as_str(),
+                "status": suite.verdict.map_or("excluded", |verdict| status(verdict.into())),
+                "cleanup": suite.cleanup,
+                "diagnostic": suite.diagnostic.map(|diagnostic| diagnostic.to_string()),
+                "scenarios": scenarios,
+            })
+        })
+        .collect();
+    let snapshot = json!({
+        "version": 1,
+        "run_id": run.run_id.as_str(),
+        "selector": run.selector.as_str(),
+        "status": status(run.verdict.into()),
+        "duration_ms": run.elapsed.as_millis() as u64,
+        "start_revision": run.start_revision.as_ref().map(revision),
+        "end_revision": run.end_revision.as_ref().map(revision),
+        "runner_error": run.runner_error.map(|error| error.to_string()),
+        "first_issue": first_error(run, Some(evidence), false),
+        "suites": suites,
+    });
+    let bytes = serde_json::to_vec_pretty(&snapshot).map_err(|_| ReportError::WriteReport)?;
+    crate::evidence::replace_latest(root, run.run_id.as_str(), &bytes)
+}
+
+fn status(status: StepStatus) -> &'static str {
     match status {
         StepStatus::Pass => "pass",
         StepStatus::Fail => "fail",
