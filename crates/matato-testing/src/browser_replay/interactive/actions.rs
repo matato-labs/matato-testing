@@ -173,23 +173,24 @@ impl Session {
         if let Some(issue) = self.issue() {
             return Err((StepStatus::Blocked, issue));
         }
-        if result != Err(CANCELLED) && !browser.is_connected() {
+        if result != Err(CANCELLED)
+            && (!browser.is_connected() || self.page.as_ref().is_some_and(Page::is_closed))
+        {
             return Err(TRANSPORT);
         }
-        result?;
-        let url = self
-            .page
-            .as_ref()
-            .filter(|page| !page.is_closed())
-            .and_then(|page| safe_page_url(&self.target.origin, &page.url()))
-            .ok_or(TRANSPORT)?;
+        if !matches!(result, Ok(()) | Err(MISMATCH)) {
+            return result;
+        }
+        let page = self.page.as_ref().ok_or(TRANSPORT)?;
+        let url = safe_page_url(&self.target.origin, &page.url())
+            .ok_or((StepStatus::Blocked, Diagnostic::BrowserScopeDenied))?;
         if url.query().is_some()
             || url.fragment().is_some()
             || !self.target.policy.get.contains(url.path())
         {
             return Err((StepStatus::Blocked, Diagnostic::BrowserScopeDenied));
         }
-        Ok(())
+        result
     }
 
     async fn perform(
@@ -332,7 +333,18 @@ async fn matched(locator: &Locator, action: &Action) -> playwright_rs::Result<bo
         Action::AssertText { text, .. } => {
             Ok(locator.text_content().await?.as_deref() == Some(text))
         }
-        Action::AssertValue { value, .. } => Ok(&locator.input_value(None).await? == value),
+        Action::AssertValue { value, .. } => match locator.input_value(None).await {
+            Ok(actual) => Ok(&actual == value),
+            // The pinned driver reports a non-control match as a protocol error.
+            // Keep polling only for this exact diagnostic, not for driver failures.
+            Err(playwright_rs::Error::ProtocolError(message))
+                if message.lines().next().map(str::trim_end)
+                    == Some("Error: Node is not an <input>, <textarea> or <select> element") =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        },
         _ => unreachable!(),
     }
 }

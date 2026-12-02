@@ -60,6 +60,8 @@ fn describes_interactive_suites_without_target_and_rejects_unsupported_steps() {
     let step = &mut suite["scenarios"][0]["steps"][0];
     step["script"] = json!("not allowed on a typed action");
     save(root, &suite);
+    let report = result(cli(root).args(["describe", SCENARIO]).output().unwrap(), 3);
+    assert!(report.contains("invalid interactive browser manifest"));
     assert!(
         execute(&[SCENARIO, "--fixture", FIXTURE])
             .contains("invalid or unsupported suite manifest")
@@ -72,7 +74,7 @@ mod native {
     use std::{
         net::TcpListener,
         os::unix::fs::PermissionsExt,
-        process::Stdio,
+        process::{Child, Stdio},
         thread,
         time::{Duration, Instant},
     };
@@ -99,7 +101,7 @@ mod native {
                 |action| json!({"program":"crud.py","cwd":".","args":[action],"timeout_ms":3500});
             fs::write(self.dir.path().join("policy.json"), json!({
                 "version":1,"fixture":FIXTURE,"ready_path":"/ready",
-                "get":["/","/app.js","/widget"],"write":{"POST":["/widget"],"PATCH":["/widget"],"DELETE":["/widget"]},
+                "get":["/","/app.js","/widget","/missing"],"write":{"POST":["/widget"],"PATCH":["/widget"],"DELETE":["/widget"]},
                 "runtime":{"kind":"managed","target":self.origin,"start":command("start"),"readiness":command("ready"),"stop":command(stop)}
             }).to_string()).unwrap();
         }
@@ -121,11 +123,13 @@ mod native {
                 !report.contains("Synthetic Alpha") && !report.contains("Synthetic Beta"),
                 "values leaked: {report}"
             );
-            let latest =
-                fs::read_to_string(self.dir.path().join(".matato-testing/results/latest.json"))
-                    .unwrap();
+            let latest = self.latest();
             assert!(!latest.contains("Synthetic Alpha") && !latest.contains("Synthetic Beta"));
             report
+        }
+
+        fn latest(&self) -> String {
+            fs::read_to_string(self.dir.path().join(".matato-testing/results/latest.json")).unwrap()
         }
 
         fn audit(&self, expected: &[&[&str]]) {
@@ -151,19 +155,27 @@ mod native {
 
     #[test]
     #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
-    fn replays_crud_with_clean_ownership_and_blocks_writes_outside_policy() {
+    fn replays_crud_twice_with_clean_ownership() {
         let project = Project::new();
         project.policy("stop");
-        let mut suite = manifest();
-        save(project.dir.path(), &suite);
+        save(project.dir.path(), &manifest());
         let crud: &[&str] = &["START", "POST", "PATCH", "DELETE", "STOP"];
-        let create_only: &[&str] = &["START", "POST", "STOP"];
         for _ in 0..2 {
             let report = project.execute(SCENARIO, 0);
             assert!(report.contains("fresh-storage (replay): pass"), "{report}");
+            let latest: Value = serde_json::from_str(&project.latest()).unwrap();
+            assert_eq!(latest["suites"][0]["cleanup"], "passed");
         }
         project.audit(&[crud, crud]);
+    }
 
+    #[test]
+    #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
+    fn distinguishes_assertion_mismatch_from_denied_write() {
+        let project = Project::new();
+        project.policy("stop");
+        let mut suite = manifest();
+        let create_only: &[&str] = &["START", "POST", "STOP"];
         let steps = suite["scenarios"][0]["steps"].as_array_mut().unwrap();
         steps.truncate(9);
         steps[8]["text"] = json!("Wrong assertion");
@@ -174,7 +186,7 @@ mod native {
             report.contains("assertion mismatch") && report.contains(".stop (cleanup): pass"),
             "{report}"
         );
-        project.audit(&[crud, crud, create_only]);
+        project.audit(&[create_only]);
 
         let steps = suite["scenarios"][0]["steps"].as_array_mut().unwrap();
         steps[8]["text"] = json!("Created");
@@ -188,7 +200,7 @@ mod native {
             report.contains("operator fixture policy") && report.contains(".stop (cleanup): pass"),
             "{report}"
         );
-        project.audit(&[crud, crud, create_only, create_only]);
+        project.audit(&[create_only, create_only]);
         assert!(
             !project
                 .dir
@@ -196,6 +208,57 @@ mod native {
                 .join("policy.interactive-active")
                 .exists()
         );
+    }
+
+    #[test]
+    #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
+    fn value_assertions_wait_for_unique_input_and_fail_on_placeholders() {
+        let project = Project::new();
+        project.policy("stop");
+        let mut suite = manifest();
+        suite["scenarios"][0]["steps"] = json!([
+            {"id":"home","action":"navigate","path":"/"},
+            {"id":"load","action":"click","selector":{"role":"button","name":"Load value"}},
+            {"id":"loaded-value","action":"assert_value","selector":{"test_id":"pending-value"},"value":"Synthetic Beta"},
+        ]);
+        save(project.dir.path(), &suite);
+        let report = project.execute(SCENARIO, 0);
+        assert!(report.contains("loaded-value (replay): pass"), "{report}");
+
+        for (test_id, value) in [("status", ""), ("duplicate-value", "Synthetic Beta")] {
+            suite["scenarios"][0]["steps"] = json!([
+                {"id":"home","action":"navigate","path":"/"},
+                {"id":"invalid-value","action":"assert_value","selector":{"test_id":test_id},"value":value,"timeout_ms":500},
+            ]);
+            save(project.dir.path(), &suite);
+            let report = project.execute(SCENARIO, 1);
+            assert!(
+                report.lines().any(|line| {
+                    line.contains("invalid-value (replay): fail")
+                        && line.contains("assertion mismatch")
+                }),
+                "{report}"
+            );
+        }
+        let no_writes: &[&str] = &["START", "STOP"];
+        project.audit(&[no_writes; 3]);
+    }
+
+    #[test]
+    #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
+    fn missing_fixture_page_blocks_instead_of_passing_url_assertion() {
+        let project = Project::new();
+        project.policy("stop");
+        let mut suite = manifest();
+        suite["scenarios"][0]["steps"] = json!([
+            {"id":"home","action":"navigate","path":"/missing"},
+            {"id":"url","action":"assert_url","path":"/missing"},
+        ]);
+        save(project.dir.path(), &suite);
+        let report = project.execute(SCENARIO, 2);
+        assert!(report.contains("home (replay): blocked"), "{report}");
+        assert!(report.contains("url (replay): not_run"), "{report}");
+        project.audit(&[&["START", "STOP"]]);
     }
 
     #[test]
@@ -208,29 +271,10 @@ mod native {
         steps[8]["text"] = json!("Not ready yet");
         steps[8]["timeout_ms"] = json!(20_000);
         save(project.dir.path(), &suite);
-        let mut child = project
-            .command(SCENARIO)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
         let audit = project.dir.path().join("audit");
-        loop {
-            if fs::read_to_string(&audit).is_ok_and(|log| log.contains("POST ")) {
-                break;
-            }
-            if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
-                result(child.wait_with_output().unwrap(), 2);
-                panic!("fixture never recorded the create");
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
-        // SAFETY: Signal only the child owned by this test, after observing its write.
-        assert_eq!(
-            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) },
-            0
-        );
+        let child = terminate_after(&project, || {
+            fs::read_to_string(&audit).is_ok_and(|log| log.contains("POST "))
+        });
         let report = result(child.wait_with_output().unwrap(), 2);
         assert!(
             report.contains("run cancelled") && report.contains(".stop (cleanup): pass"),
@@ -247,6 +291,62 @@ mod native {
     }
 
     #[test]
+    #[ignore = "requires provisioned Linux browser files and Python 3"]
+    fn termination_during_fixture_proof_overrides_the_response() {
+        let project = Project::new();
+        project.policy("stop");
+        let root = project.dir.path();
+        save(root, &manifest());
+        let hold = root.join("hold-proof");
+        fs::write(&hold, "").unwrap();
+        let child = terminate_after(&project, || root.join("proof-started").exists());
+        fs::remove_file(hold).unwrap();
+        let report = result(child.wait_with_output().unwrap(), 2);
+        for entry in [
+            "fixture-proof (setup): blocked",
+            "Scenario widget-crud: blocked",
+        ] {
+            assert!(
+                report
+                    .lines()
+                    .any(|line| { line.contains(entry) && line.contains("run cancelled") }),
+                "{report}"
+            );
+        }
+        assert!(report.contains("home (replay): not_run"), "{report}");
+        assert!(!report.contains("browser-setup (setup)"), "{report}");
+        assert!(report.contains(".stop (cleanup): pass"), "{report}");
+        project.audit(&[&["START", "STOP"]]);
+        assert!(!root.join("policy.interactive-active").exists());
+    }
+
+    fn terminate_after(project: &Project, observed: impl Fn() -> bool) -> Child {
+        let mut child = project
+            .command(SCENARIO)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !observed() {
+            if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                let output = child.wait_with_output().unwrap();
+                panic!(
+                    "fixture event not observed: {}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        // SAFETY: Signal only the child owned by this test, after observing its fixture event.
+        assert_eq!(
+            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) },
+            0
+        );
+        child
+    }
+
+    #[test]
     #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
     fn unsafe_teardown_prevents_later_scenarios_and_replay() {
         let project = Project::new();
@@ -254,11 +354,17 @@ mod native {
         let mut suite = manifest();
         let mut other = suite["scenarios"][0].clone();
         other["id"] = json!("another-widget");
+        suite["scenarios"][0]["steps"].as_array_mut().unwrap().push(
+            json!({"id":"wrong-after-delete","action":"assert_text","selector":{"test_id":"status"},"text":"Wrong assertion","timeout_ms":500}),
+        );
         suite["scenarios"].as_array_mut().unwrap().push(other);
         save(project.dir.path(), &suite);
         let report = project.execute("widgets", 2);
         assert!(
-            report.contains("cleanup failed") && report.contains("another-widget: not_run"),
+            report.lines().any(|line| {
+                line.starts_with("Scenario widget-crud: blocked") && line.contains("cleanup failed")
+            }) && report.contains("wrong-after-delete (replay): fail")
+                && report.contains("another-widget: not_run"),
             "{report}"
         );
         assert!(

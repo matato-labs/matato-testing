@@ -159,10 +159,11 @@ impl Runner {
         evidence: &mut Evidence,
     ) -> (SafeScenarioResult, bool) {
         let started = Instant::now();
+        let proved = !runtime::is_cancelled() && network::prove(&self.target, run_id);
         let issue = if runtime::is_cancelled() {
             Some(Diagnostic::Cancelled)
         } else {
-            (!network::prove(&self.target, run_id)).then_some(Diagnostic::FixtureUnavailable)
+            (!proved).then_some(Diagnostic::FixtureUnavailable)
         };
         replay.lifecycle(evidence, "fixture-proof", Phase::Setup, started, issue);
         if let Some(issue) = issue {
@@ -207,7 +208,9 @@ impl Runner {
         };
         let started = Instant::now();
         let context_ok = session.close().await;
-        if let Some(issue) = session.issue() {
+        if result.status != StepStatus::Blocked
+            && let Some(issue) = session.issue()
+        {
             result.block(issue);
         }
         let browser_ok = match browser {
@@ -296,6 +299,9 @@ impl Replay<'_> {
 impl SafeScenarioResult {
     fn block(&mut self, issue: Diagnostic) {
         self.status = StepStatus::Blocked;
-        self.detail = self.detail.or(Some(SafeValue::Diagnostic(issue)));
+        self.detail = Some(SafeValue::Diagnostic(issue));
+        self.failing_step = None;
+        self.expected = None;
+        self.actual = None;
     }
 }

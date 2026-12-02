@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::Relaxed},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     },
 };
 use ureq::http::{Request as Upstream, Response};
@@ -25,7 +25,7 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsa
 #[derive(Default)]
 pub(super) struct Traffic {
     requests: AtomicUsize,
-    violation: AtomicU8,
+    issue: OnceLock<Diagnostic>,
     deadline: Mutex<Option<Instant>>,
 }
 
@@ -47,19 +47,15 @@ impl Traffic {
     }
 
     pub fn issue(&self) -> Option<Diagnostic> {
-        match self.violation.load(Relaxed) {
-            1 => Some(Diagnostic::BrowserScopeDenied),
-            2 => Some(Diagnostic::TransportFailed),
-            _ => None,
-        }
+        self.issue.get().copied()
     }
 
     pub fn deny(&self) {
-        self.mark(1);
+        self.mark(Diagnostic::BrowserScopeDenied);
     }
 
-    fn mark(&self, issue: u8) {
-        let _ = self.violation.compare_exchange(0, issue, Relaxed, Relaxed);
+    fn mark(&self, issue: Diagnostic) {
+        let _ = self.issue.set(issue);
     }
 }
 
@@ -78,24 +74,28 @@ impl Gateway {
         }
         let bound = self.traffic.remaining().min(IO_BOUND);
         if bound.is_zero() {
-            self.traffic.mark(2);
+            self.traffic.mark(Diagnostic::TransportFailed);
             return route.abort(None).await;
         }
-        if let Some(request) = self.request(&route.request()) {
-            // Deliberately synchronous on the single-thread replay runtime. There is no
-            // detached upstream task that can outlive browser close or fixture teardown.
-            if let Some(response) = bounded_agent(bound).run(request).ok().and_then(fulfill) {
-                let result = route.fulfill(response).await;
-                if result.is_err() && self.active.load(Relaxed) {
-                    self.traffic.mark(2);
-                }
-                return result;
-            }
-            self.traffic.mark(2);
-        } else {
+        let request = route.request();
+        let Some(upstream) = self.request(&request) else {
             self.traffic.deny();
+            return route.abort(None).await;
+        };
+        // Deliberately synchronous: no upstream task can outlive teardown.
+        let response = bounded_agent(bound)
+            .run(upstream)
+            .ok()
+            .and_then(|response| fulfill(response, request.is_navigation_request()));
+        let Some(response) = response else {
+            self.traffic.mark(Diagnostic::TransportFailed);
+            return route.abort(None).await;
+        };
+        let result = route.fulfill(response).await;
+        if result.is_err() && self.active.load(Relaxed) {
+            self.traffic.mark(Diagnostic::TransportFailed);
         }
-        route.abort(None).await
+        result
     }
 
     fn request(&self, request: &Request) -> Option<Upstream<Vec<u8>>> {
@@ -149,9 +149,10 @@ impl Gateway {
     }
 }
 
-fn fulfill(mut response: Response<ureq::Body>) -> Option<FulfillOptions> {
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) && !(400..500).contains(&status) {
+fn fulfill(mut response: Response<ureq::Body>, navigation: bool) -> Option<FulfillOptions> {
+    let status = response.status();
+    // A client error can be part of a fetch scenario, but is not a loaded fixture page.
+    if !(status.is_success() || !navigation && status.is_client_error()) {
         return None;
     }
     let content_type = response
@@ -173,7 +174,7 @@ fn fulfill(mut response: Response<ureq::Body>) -> Option<FulfillOptions> {
     ]);
     Some(
         FulfillOptions::builder()
-            .status(status)
+            .status(status.as_u16())
             .content_type(content_type)
             .headers(headers)
             .body(body)

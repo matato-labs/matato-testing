@@ -21,6 +21,8 @@ HTML = b'''<!doctype html><meta charset=utf-8><title>Synthetic widgets</title>
 <label>Enabled <input id=enabled type=checkbox></label>
 <button id=add>Create</button><button id=change>Update</button><button id=remove>Delete</button>
 <button id=deny>Forbidden</button><p data-testid=status></p><p data-testid=session></p><section id=widget></section>
+<button id=load-value>Load value</button><p data-testid=pending-value>Loading</p>
+<p data-testid=duplicate-value>Loading</p><input data-testid=duplicate-value value='Synthetic Beta'>
 <script src=/app.js defer></script>'''
 SCRIPT = b'''const el = (id) => document.getElementById(id);
 const status = document.querySelector('[data-testid=status]');
@@ -48,6 +50,13 @@ async function write(method) {
 el('add').onclick = () => write('POST');
 el('change').onclick = () => write('PATCH');
 el('remove').onclick = () => write('DELETE');
+el('load-value').onclick = () => setTimeout(() => {
+  const placeholder = document.querySelector('[data-testid=pending-value]');
+  const input = document.createElement('input');
+  input.dataset.testid = placeholder.dataset.testid;
+  input.value = 'Synthetic Beta';
+  placeholder.replaceWith(input);
+}, 750);
 el('deny').onclick = async () => {
   await fetch('/forbidden', {method: 'POST'});
   status.textContent = 'Forbidden reached';
@@ -73,6 +82,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == '/ready':
+            if Path('hold-proof').exists() and self.headers.get(OWNER) != RUN:
+                Path('proof-started').touch()
+                deadline = time.monotonic() + 2
+                while Path('hold-proof').exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                return self.reply(status=503)
             return self.reply(json.dumps({'run_id': RUN, 'synthetic': True, 'state': 'dirty' if self.server.row else 'empty'}).encode())
         if self.headers.get(OWNER) != RUN:
             return self.reply(status=403)
@@ -82,7 +97,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(SCRIPT, 'application/javascript')
         if self.path == '/widget':
             return self.reply(json.dumps(self.server.row).encode())
-        self.reply(status=404)
+        self.reply(b'<!doctype html><title>Page not found</title>', 'text/html', status=404)
 
     def mutate(self):
         if self.path == '/forbidden':
@@ -121,7 +136,8 @@ def serve():
 def ready():
     for _ in range(50):
         try:
-            with urllib.request.urlopen(ORIGIN + '/ready', timeout=0.1) as response:
+            request = urllib.request.Request(ORIGIN + '/ready', headers={OWNER: RUN})
+            with urllib.request.urlopen(request, timeout=0.1) as response:
                 if json.load(response)['run_id'] == RUN:
                     return
         except OSError:

@@ -24,16 +24,14 @@ enum Kind {
 #[serde(deny_unknown_fields)]
 pub struct Scenario {
     pub id: String,
-    #[serde(default, rename = "description")]
-    _description: Option<String>,
+    pub(super) description: Option<String>,
     pub steps: Vec<Step>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct Step {
     pub id: String,
-    #[serde(default, rename = "description")]
-    _description: Option<String>,
+    pub(super) description: Option<String>,
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
     #[serde(flatten)]
@@ -110,6 +108,24 @@ impl Scenario {
 }
 
 impl Action {
+    pub(super) fn label(&self) -> &'static str {
+        match self {
+            Self::Navigate { .. } => "navigate",
+            Self::FreshContext { .. } => "fresh_context",
+            Self::Reload => "reload",
+            Self::Click { .. } => "click",
+            Self::Fill { .. } => "fill",
+            Self::Select { .. } => "select",
+            Self::Check { .. } => "check",
+            Self::Uncheck { .. } => "uncheck",
+            Self::AssertVisible { .. } => "assert_visible",
+            Self::AssertAbsent { .. } => "assert_absent",
+            Self::AssertText { .. } => "assert_text",
+            Self::AssertValue { .. } => "assert_value",
+            Self::AssertUrl { .. } => "assert_url",
+        }
+    }
+
     pub(crate) fn path(&self) -> Option<&str> {
         match self {
             Self::Navigate { path } | Self::FreshContext { path } | Self::AssertUrl { path } => {

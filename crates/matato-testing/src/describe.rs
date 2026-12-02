@@ -26,7 +26,7 @@ fn step_table(scenario: &review::Scenario) -> Table {
         table.add_row([
             (index + 1).to_string(),
             SafeLabel::id(&step.id).as_str().into(),
-            match &step.action {
+            match step.action {
                 Some(action) => format!("{action}: {}", plain(step.description.as_deref(), "-")),
                 None => plain(step.description.as_deref(), "-"),
             },
