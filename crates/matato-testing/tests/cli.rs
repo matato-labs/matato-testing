@@ -2,9 +2,13 @@
 
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
     path::Path,
     process::{Child, Command, Output, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
 
 const SUITE: &str = ".matato-testing/suites/order-flow/suite.json";
@@ -24,8 +28,7 @@ fn success(command: &mut Command) -> Output {
     output
 }
 
-fn latest_report(output: Output, results: &Path) -> serde_json::Value {
-    let summary = String::from_utf8(output.stdout).unwrap();
+fn latest_report(summary: &str, results: &Path) -> serde_json::Value {
     let path = summary
         .lines()
         .find_map(|line| line.strip_prefix("Report: "))
@@ -63,22 +66,7 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
     let manifest = project.path().join(SUITE);
     fs::create_dir_all(manifest.parent().unwrap()).unwrap();
     fs::copy(source.join(SUITE), manifest).unwrap();
-    let git = |args: &[&str]| {
-        success(
-            Command::new("git")
-                .current_dir(project.path())
-                .args([
-                    "-c",
-                    "user.name=CLI Test",
-                    "-c",
-                    "user.email=cli@example.invalid",
-                ])
-                .args(args),
-        )
-    };
-    git(&["init", "-q"]);
-    git(&["add", "."]);
-    git(&["commit", "-qm", "Disposable pilot"]);
+    commit_manifests(project.path());
     let cli = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_matato-testing"))
             .current_dir(project.path())
@@ -122,7 +110,16 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
         let url = format!("http://{}", address.trim());
         let output = cli(&["execute", selector, "--url", &url]);
         assert_eq!(output.status.code(), Some(code), "{output:?}");
-        let report = latest_report(output, &results);
+        let progress = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            progress.lines().any(|line| {
+                line.starts_with("order-flow")
+                    && line.contains("order.accepted")
+                    && line.contains(&verdict.to_ascii_uppercase())
+            }),
+            "{progress}"
+        );
+        let report = latest_report(std::str::from_utf8(&output.stdout).unwrap(), &results);
         assert_ne!(report["run_id"], previous_run);
         previous_run = report["run_id"].clone();
         assert_eq!(report["selector"], selector);
@@ -138,4 +135,142 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
         assert!(fixture.0.try_wait().unwrap().is_none());
         assert_carts_removed(&url);
     }
+}
+
+fn commit_manifests(project: &Path) {
+    let git = |args: &[&str]| {
+        success(
+            Command::new("git")
+                .current_dir(project)
+                .args([
+                    "-c",
+                    "user.name=CLI Test",
+                    "-c",
+                    "user.email=cli@example.invalid",
+                ])
+                .args(args),
+        )
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "Disposable pilot"]);
+}
+
+fn save_progress_suite(project: &Path, id: &str, http: &TcpListener, scenarios: &[(&str, &str)]) {
+    let manifest = project.join(format!(".matato-testing/suites/{id}/suite.json"));
+    fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    let scenarios: Vec<_> = scenarios
+        .iter()
+        .map(|(id, path)| serde_json::json!({
+            "id": id, "description": "Check the endpoint.", "steps": [
+                {"id": "read", "method": "GET", "path": path, "status": 200, "timeout_ms": 10000}
+            ]
+        }))
+        .collect();
+    fs::write(
+        manifest,
+        serde_json::json!({
+            "version": 5, "kind": "http", "id": id, "scenarios": scenarios,
+            "base_url": format!("http://{}", http.local_addr().unwrap())
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+fn receive_request(http: &TcpListener, path: &str) -> TcpStream {
+    let (stream, _) = http.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(&stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert!(line.starts_with(&format!("GET {path} ")), "{line}");
+    while line != "\r\n" {
+        line.clear();
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+    }
+    stream
+}
+
+fn respond(mut stream: TcpStream, status: &str) {
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+}
+
+#[test]
+fn execute_reports_live_progress_in_completion_order() {
+    let fast = TcpListener::bind("127.0.0.1:0").unwrap();
+    let slow = TcpListener::bind("127.0.0.1:0").unwrap();
+    let project = tempfile::tempdir().unwrap();
+    save_progress_suite(
+        project.path(),
+        "order-flow",
+        &fast,
+        &[("order.first", "/first"), ("order.second", "/second")],
+    );
+    save_progress_suite(project.path(), "a-slow", &slow, &[("order.first", "/slow")]);
+    commit_manifests(project.path());
+
+    let (release_fast, gate_fast) = mpsc::channel();
+    let (release_slow, gate_slow) = mpsc::channel();
+    let fast_server = thread::spawn(move || {
+        respond(receive_request(&fast, "/first"), "200 OK");
+        let second = receive_request(&fast, "/second");
+        gate_fast.recv_timeout(Duration::from_secs(5)).unwrap();
+        respond(second, "500 Internal Server Error");
+    });
+    let slow_server = thread::spawn(move || {
+        let stream = receive_request(&slow, "/slow");
+        gate_slow.recv_timeout(Duration::from_secs(5)).unwrap();
+        respond(stream, "200 OK");
+    });
+    let mut cli = Fixture(
+        Command::new(env!("CARGO_BIN_EXE_matato-testing"))
+            .current_dir(project.path())
+            .args(["execute", "*", "--suite-mode", "parallel"])
+            .stderr(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut progress = BufReader::new(cli.0.stderr.take().unwrap()).lines();
+    let header = progress.next().unwrap().unwrap();
+    assert_eq!(
+        header.split_whitespace().collect::<Vec<_>>(),
+        ["Suite", "Scenario", "Result", "Time"]
+    );
+    progress.next().unwrap().unwrap(); // Header separator.
+    for (expected, release) in [
+        (["order-flow", "order.first", "PASS"], Some(release_fast)),
+        (["order-flow", "order.second", "FAIL"], Some(release_slow)),
+        (["a-slow", "order.first", "PASS"], None),
+    ] {
+        let row = progress.next().unwrap().unwrap();
+        assert_eq!(row.split_whitespace().take(3).collect::<Vec<_>>(), expected);
+        assert!(row.ends_with(" ms"), "{row}");
+        if let Some(release) = release {
+            release.send(()).unwrap();
+        }
+    }
+    fast_server.join().unwrap();
+    slow_server.join().unwrap();
+    let mut stdout = String::new();
+    cli.0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    let status = cli.0.wait().unwrap();
+    assert_eq!(status.code(), Some(1));
+    assert!(stdout.find("a-slow").unwrap() < stdout.find("order-flow").unwrap());
+    let report = latest_report(&stdout, &project.path().join(".matato-testing/results"));
+    assert_eq!(report["status"], "fail");
+    assert_eq!(report["suites"][0]["id"], "a-slow");
+    assert_eq!(report["suites"][1]["id"], "order-flow");
 }

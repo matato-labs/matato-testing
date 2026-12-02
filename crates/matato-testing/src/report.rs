@@ -278,7 +278,7 @@ fn assertion(
 mod details;
 mod overview;
 mod step;
-pub use overview::terminal_overview;
+pub use overview::{terminal_overview, terminal_progress};
 use step::step_line;
 
 fn display_label(label: &SafeLabel, markdown: bool) -> String {

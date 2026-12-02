@@ -114,7 +114,7 @@ In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the
 
 ### Reports
 
-The terminal shows a scenario table and the first issue, if any. Add `--verbose` to `execute` for the step trace. Each run replaces `.matato-testing/results/latest.json` with a redacted snapshot of its verdict, scenarios, and Git provenance. A partial run replaces the previous snapshot, too. The snapshot does not contain step traces, screenshots, baselines, or regression history. If saving fails, use the terminal result, not an earlier snapshot. Rust library verification still writes a separate Markdown report.
+`execute` prints the suite ID, scenario ID, result, and elapsed time to stderr as each scenario finishes. In parallel mode, rows appear in completion order. The final summary on stdout still shows the scenario table in report order and the first issue, if any. Add `--verbose` to `execute` for the step trace. Each run replaces `.matato-testing/results/latest.json` with a redacted snapshot of its verdict, scenarios, and Git provenance. A partial run replaces the previous snapshot, too. The snapshot does not contain step traces, screenshots, baselines, or regression history. If saving fails, use the terminal result, not an earlier snapshot. Rust library verification still writes a separate Markdown report.
 
 | Exit | Result |
 | --- | --- |

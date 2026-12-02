@@ -4,8 +4,15 @@ use cli_args::{Command, ExecuteArgs};
 use matato_testing::{
     describe,
     execution::{self, Bindings, ExecuteRequest, Selector},
+    report,
 };
-use std::{env, path::Path, process::ExitCode};
+use std::{
+    env,
+    io::{self, Write},
+    path::Path,
+    process::ExitCode,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 fn main() -> ExitCode {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
@@ -46,7 +53,18 @@ fn execute(args: ExecuteArgs<'_>) -> Result<u8, &'static str> {
             fixture: args.fixture.map(str::to_owned),
         },
     };
-    let output = execution::run_with_mode(request, args.verbose, args.mode)?;
+    let first = AtomicBool::new(true);
+    let output =
+        execution::run_with_progress(request, args.verbose, args.mode, |suite, scenario| {
+            let mut stderr = io::stderr().lock();
+            let row =
+                report::terminal_progress(suite, scenario, first.swap(false, Ordering::Relaxed));
+            let _ = stderr.write_all(row.as_bytes());
+            let _ = stderr.flush();
+        })?;
+    if !first.load(Ordering::Relaxed) {
+        let _ = writeln!(io::stderr());
+    }
     println!(
         "{}\n\n{}",
         output.summary.trim_end(),

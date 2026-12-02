@@ -8,8 +8,8 @@ use crate::{
     },
     evidence::{
         Artifact, BrowserAction, Diagnostic, Evidence, MissingReason, Phase, SafeLabel,
-        SafeScenarioResult, SafeValue, StepEvidence, StepKey, StepPayload, StepStatus,
-        SuiteOutcome,
+        SafeScenarioResult, SafeValue, ScenarioProgress, StepEvidence, StepKey, StepPayload,
+        StepStatus, SuiteOutcome,
     },
     runtime,
 };
@@ -67,6 +67,23 @@ pub fn run(
     provision: Option<&Provision<'_>>,
     evidence: &mut Evidence,
 ) -> SuiteOutcome {
+    let target = ReplayTarget { binding, provision };
+    run_observed(suite, target, scenario_id, evidence, &|_| {})
+}
+
+pub(crate) struct ReplayTarget<'a> {
+    pub binding: &'a BrowserBinding,
+    pub provision: Option<&'a Provision<'a>>,
+}
+
+pub(crate) fn run_observed(
+    suite: &BrowserSuite,
+    target: ReplayTarget<'_>,
+    scenario_id: Option<&str>,
+    evidence: &mut Evidence,
+    progress: ScenarioProgress<'_>,
+) -> SuiteOutcome {
+    let ReplayTarget { binding, provision } = target;
     let mut scenarios = Vec::new();
     let mut cleanup = Cleanup::NotRequired;
     let valid_binding = suite
@@ -99,8 +116,8 @@ pub fn run(
             binding,
             scenario,
         };
-        if runtime::is_cancelled() {
-            scenarios.push(replay.unstarted(evidence, None));
+        let result = if runtime::is_cancelled() {
+            replay.unstarted(evidence, None)
         } else if let Some((p, files, rt)) = &platform {
             let (result, stopped) =
                 tracing::dispatcher::with_default(&tracing::Dispatch::none(), || {
@@ -109,10 +126,12 @@ pub fn run(
             if stopped == Cleanup::Failed || cleanup == Cleanup::NotRequired {
                 cleanup = stopped;
             }
-            scenarios.push(result);
+            result
         } else {
-            scenarios.push(replay.unstarted(evidence, Some(unavailable)));
-        }
+            replay.unstarted(evidence, Some(unavailable))
+        };
+        progress(&result);
+        scenarios.push(result);
     }
     let diagnostic = if cleanup == Cleanup::Failed {
         Some(Diagnostic::CleanupFailed)

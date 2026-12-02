@@ -5,8 +5,8 @@ use crate::{
     },
     evidence::{
         Diagnostic, Evidence, HttpRequest, HttpResponse, Phase, SafeHeaders, SafeLabel,
-        SafeScenarioResult, SafeValue, StepEvidence, StepKey, StepPayload, StepStatus,
-        SuiteOutcome,
+        SafeScenarioResult, SafeValue, ScenarioProgress, StepEvidence, StepKey, StepPayload,
+        StepStatus, SuiteOutcome,
     },
     runtime,
 };
@@ -36,6 +36,16 @@ pub fn run_with_evidence(
     scenario_id: Option<&str>,
     evidence: &mut Evidence,
 ) -> SuiteOutcome {
+    run_observed(suite, target, scenario_id, evidence, &|_| {})
+}
+
+pub(crate) fn run_observed(
+    suite: &HttpSuite,
+    target: &Url,
+    scenario_id: Option<&str>,
+    evidence: &mut Evidence,
+    progress: ScenarioProgress<'_>,
+) -> SuiteOutcome {
     let mut cleanup = Cleanup::NotRequired;
     let scenarios: Vec<_> = suite
         .scenarios
@@ -45,7 +55,9 @@ pub fn run_with_evidence(
             let started = Instant::now();
             let outcome = run_scenario(&suite.id, scenario, target, evidence);
             fold_cleanup(&mut cleanup, &outcome);
-            outcome.safe(scenario, started.elapsed())
+            let result = outcome.safe(scenario, started.elapsed());
+            progress(&result);
+            result
         })
         .collect();
     let diagnostic = if cleanup == Cleanup::Failed {
