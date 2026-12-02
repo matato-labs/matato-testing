@@ -275,6 +275,7 @@ fn bad_suite_setup_skips_steps_and_cleanup_while_other_suites_run() {
             .unwrap()
             .contains("widget-check/user/missing")
     );
+    assert_eq!(snapshot["suites"][0]["status"], "blocked");
     assert_eq!(snapshot["suites"][0]["cleanup"], "not_required");
     assert_eq!(snapshot["suites"][0]["scenarios"][0]["status"], "not_run");
     assert!(
