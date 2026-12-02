@@ -2,7 +2,7 @@ use super::{BODY_LIMIT, read_body, resolve_endpoint, send};
 use crate::{
     contract::http::{
         HttpScenario, HttpSuite, Step,
-        auth::{IdentityKey, Input, Login, Source, json_env},
+        auth::{FORM_CONTENT_TYPE, IdentityKey, Input, Login, Source, json_env},
     },
     evidence::{
         Diagnostic, Evidence, Phase, SafeValue, StepEvidence, StepKey, StepPayload, StepStatus,
@@ -269,6 +269,9 @@ fn login_request(login: &Login, target: &Url) -> Result<Request<Vec<u8>>, Diagno
         }
         let mut header = HeaderValue::from_str(&resolve_input(value)?)
             .map_err(|_| Diagnostic::AuthEnvironment)?;
+        if !login.valid_form_content_type(name, &header) {
+            return Err(Diagnostic::AuthEnvironment);
+        }
         header.set_sensitive(true);
         request = request.header(name, header);
     }
@@ -276,28 +279,11 @@ fn login_request(login: &Login, target: &Url) -> Result<Request<Vec<u8>>, Diagno
     if let Some(content_type) = content_type
         && let Some(headers) = request.headers_mut()
     {
-        if login.form.is_some()
-            && headers
-                .get_all(header::CONTENT_TYPE)
-                .iter()
-                .any(|value| !matches_media_type(value, content_type))
-        {
-            return Err(Diagnostic::InvalidManifest);
-        }
         headers
             .entry(header::CONTENT_TYPE)
             .or_insert(HeaderValue::from_static(content_type));
     }
     request.body(body).map_err(|_| Diagnostic::InvalidManifest)
-}
-
-fn matches_media_type(header: &HeaderValue, expected: &str) -> bool {
-    header.to_str().is_ok_and(|value| {
-        let media_type = value
-            .split_once(';')
-            .map_or(value, |(media_type, _)| media_type);
-        media_type.trim().eq_ignore_ascii_case(expected)
-    })
 }
 
 fn login_body(login: &Login) -> Result<(Vec<u8>, Option<&'static str>), Diagnostic> {
@@ -306,10 +292,7 @@ fn login_body(login: &Login) -> Result<(Vec<u8>, Option<&'static str>), Diagnost
         for (key, value) in fields {
             encoded.append_pair(key, &resolve_input(value)?);
         }
-        return Ok((
-            encoded.finish().into_bytes(),
-            Some("application/x-www-form-urlencoded"),
-        ));
+        return Ok((encoded.finish().into_bytes(), Some(FORM_CONTENT_TYPE)));
     }
     if let Some(body) = &login.body {
         let mut body = body.clone();

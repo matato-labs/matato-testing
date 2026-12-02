@@ -5,6 +5,7 @@ use serde_json::Value;
 use ureq::http::{HeaderName, HeaderValue, Method, header};
 
 pub(crate) type IdentityKey<'a> = (&'a str, &'a str);
+pub(crate) const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
 
 pub(super) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
@@ -115,10 +116,12 @@ impl Login {
                 return Err("invalid auth request header".into());
             }
             value.validate()?;
-            if let Input::Literal(value) = value
-                && HeaderValue::from_str(value).is_err()
-            {
-                return Err("invalid auth request header value".into());
+            if let Input::Literal(value) = value {
+                let header = HeaderValue::from_str(value)
+                    .map_err(|_| "invalid auth request header value")?;
+                if !self.valid_form_content_type(name, &header) {
+                    return Err("invalid auth form Content-Type".into());
+                }
             }
         }
         for (_, value) in self.form.iter().flatten() {
@@ -128,6 +131,18 @@ impl Login {
             validate_json(body)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn valid_form_content_type(&self, name: &str, value: &HeaderValue) -> bool {
+        if self.form.is_none() || !name.eq_ignore_ascii_case(header::CONTENT_TYPE.as_str()) {
+            return true;
+        }
+        value.to_str().is_ok_and(|value| {
+            let media_type = value
+                .split_once(';')
+                .map_or(value, |(media_type, _)| media_type);
+            media_type.trim().eq_ignore_ascii_case(FORM_CONTENT_TYPE)
+        })
     }
 
     fn validate_target(&self) -> Result<(), String> {

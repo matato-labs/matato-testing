@@ -263,11 +263,20 @@ fn direct_http_library_replays_the_selected_bearer_scenario_with_a_json_capture(
     assert_eq!(outcome.scenarios[0].status, StepStatus::Pass);
     server.join().unwrap();
 
-    manifest["scenarios"][0]["steps"][0]["status"] = json!(100);
-    let suite = serde_json::from_value(manifest).unwrap();
-    let outcome = http_replay::run_with_evidence(&suite, &target, Some("purchase"), &mut evidence);
-    assert_eq!(outcome.diagnostic, Some(Diagnostic::InvalidManifest));
-    assert_eq!(outcome.scenarios[0].status, StepStatus::NotRun);
+    let mut invalid_step = manifest.clone();
+    invalid_step["scenarios"][0]["steps"][0]["status"] = json!(100);
+
+    let unselected_login = &mut manifest["authentication"][1]["source"]["request"];
+    unselected_login["form"] = json!([["grant_type", "client_credentials"]]);
+    unselected_login["headers"] = json!([["Content-Type", "application/json"]]);
+
+    for invalid_manifest in [invalid_step, manifest] {
+        let suite = serde_json::from_value(invalid_manifest).unwrap();
+        let outcome =
+            http_replay::run_with_evidence(&suite, &target, Some("purchase"), &mut evidence);
+        assert_eq!(outcome.diagnostic, Some(Diagnostic::InvalidManifest));
+        assert_eq!(outcome.scenarios[0].status, StepStatus::NotRun);
+    }
 }
 
 #[test]
