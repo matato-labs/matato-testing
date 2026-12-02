@@ -173,6 +173,9 @@ impl Session {
         if let Some(issue) = self.issue() {
             return Err((StepStatus::Blocked, issue));
         }
+        if result != Err(CANCELLED) && !browser.is_connected() {
+            return Err(TRANSPORT);
+        }
         result?;
         let url = self
             .page
@@ -295,6 +298,9 @@ async fn assertion(
     let deadline = Instant::now() + bound;
     let selector = locator(page, action);
     loop {
+        if page.is_closed() {
+            return Err(TRANSPORT);
+        }
         let matched = if let Action::AssertUrl { path } = action {
             relative_url(&target.origin, path) == safe_page_url(&target.origin, &page.url())
         } else {

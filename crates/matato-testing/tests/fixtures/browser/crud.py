@@ -85,13 +85,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(status=404)
 
     def mutate(self):
+        if self.path == '/forbidden':
+            # Record any arrival, even if it lacks an owner and cannot mutate.
+            audit('FORBIDDEN')
+            return self.reply(status=403)
         if self.headers.get(OWNER) != RUN:
             return self.reply(status=403)
         if self.path == '/stop' and self.command == 'POST':
             self.server.stopping = True
-            return self.reply(status=204)
-        if self.path == '/forbidden':
-            audit('FORBIDDEN')
             return self.reply(status=204)
         if self.path != '/widget':
             return self.reply(status=404)
