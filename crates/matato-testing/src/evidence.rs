@@ -315,6 +315,8 @@ pub struct SafeScenarioResult {
     pub actual: Option<SafeValue>,
 }
 
+pub(crate) type ScenarioProgress<'a> = &'a (dyn Fn(&SafeScenarioResult) + Sync);
+
 impl SafeScenarioResult {
     /// Call only after verifying the V1 result envelope and process exit agreement.
     pub fn from_verified_recipe(result: &ScenarioResult, elapsed: Option<Duration>) -> Self {

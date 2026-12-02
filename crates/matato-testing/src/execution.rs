@@ -3,8 +3,8 @@
 use crate::{
     contract::{self, Cleanup, LoadedSuite, RuntimeProfile, Status},
     evidence::{
-        Diagnostic, Evidence, Phase, SafeLabel, SafeScenarioResult, StepEvidence, StepKey,
-        StepStatus, SuiteOutcome,
+        Diagnostic, Evidence, Phase, SafeLabel, SafeScenarioResult, ScenarioProgress, StepEvidence,
+        StepKey, StepStatus, SuiteOutcome,
     },
     http_replay, parallel, replay,
     report::{self, BindingLabel, RunSummary, SuiteRow},
@@ -64,6 +64,7 @@ impl Execution {
     fn execute_parallel(
         &self,
         evidence: &mut Evidence,
+        progress: ScenarioProgress<'_>,
     ) -> Result<Schedule<'_, (BindingLabel, SuiteOutcome)>, &'static str> {
         const SUITE_WORKERS: usize = 8;
         self.schedule(|selection, wildcard| {
@@ -74,7 +75,7 @@ impl Execution {
                     // Give each managed lifecycle a different ownership ID.
                     let runtime_id = contract::nonce()?;
                     let row = self.run_row(item, wildcard, |suite, _| {
-                        dispatch(suite, &runtime_id, &mut local)
+                        dispatch(suite, &runtime_id, &mut local, progress)
                     })?;
                     Ok((row, local))
                 });
@@ -268,6 +269,17 @@ pub fn run_with_mode(
     verbose: bool,
     mode: RunMode,
 ) -> Result<Output, &'static str> {
+    run_with_progress(request, verbose, mode, |_| {})
+}
+
+/// Report each scenario result as soon as the adapter has it. Parallel workers
+/// may call `progress` concurrently; the final report stays in selection order.
+pub fn run_with_progress(
+    request: ExecuteRequest,
+    verbose: bool,
+    mode: RunMode,
+    progress: impl Fn(&SafeScenarioResult) + Sync,
+) -> Result<Output, &'static str> {
     let execution = Execution::open(request)?;
     run_report(
         &execution.root,
@@ -277,9 +289,9 @@ pub fn run_with_mode(
         |run, evidence| {
             let schedule = match mode {
                 RunMode::Sequential => {
-                    execution.execute(|suite, run_id| dispatch(suite, run_id, evidence))
+                    execution.execute(|suite, run_id| dispatch(suite, run_id, evidence, &progress))
                 }
-                RunMode::Parallel => execution.execute_parallel(evidence),
+                RunMode::Parallel => execution.execute_parallel(evidence, &progress),
             };
             match schedule {
                 Ok(schedule) => {
@@ -324,7 +336,7 @@ pub(crate) fn run_candidate(
             scenario: None,
         };
         let start = Instant::now();
-        let observed = dispatch(suite, run_id, evidence);
+        let observed = dispatch(suite, run_id, evidence, &|_| {});
         let mut row = suite_row(Row {
             selection: &selection,
             disposition: Disposition::Observed(observed),
@@ -494,19 +506,20 @@ fn dispatch(
     suite: Resolved,
     run_id: &str,
     evidence: &mut Evidence,
+    progress: ScenarioProgress<'_>,
 ) -> Observed<(BindingLabel, SuiteOutcome)> {
     let (binding, outcome) = match suite {
         Resolved::Command(suite) => (
             BindingLabel::Profile(SafeLabel::id(&suite.profile_id)),
-            run_command(&suite, run_id, evidence),
+            run_command(&suite, run_id, evidence, progress),
         ),
         Resolved::Http(suite, target) => (
             BindingLabel::Http,
-            http_replay::run_with_evidence(&suite, &target, None, evidence),
+            http_replay::run_observed(&suite, &target, None, evidence, progress),
         ),
         Resolved::Browser(suite, binding) => (
             BindingLabel::BrowserFixture(SafeLabel::id(binding.fixture())),
-            run_browser(&suite, &binding, evidence),
+            run_browser(&suite, &binding, evidence, progress),
         ),
     };
     let verdict = if outcome.diagnostic.is_some()
@@ -537,6 +550,7 @@ fn run_browser(
     suite: &contract::browser::BrowserSuite,
     binding: &contract::browser::BrowserBinding,
     evidence: &mut Evidence,
+    progress: ScenarioProgress<'_>,
 ) -> SuiteOutcome {
     use crate::browser_replay::{self, Provision};
     use contract::browser::Action;
@@ -561,7 +575,11 @@ fn run_browser(
             chromium: Path::new(chromium),
             screenshot_paths: &screenshot_paths,
         });
-    browser_replay::run(suite, binding, None, provision.as_ref(), evidence)
+    let target = browser_replay::ReplayTarget {
+        binding,
+        provision: provision.as_ref(),
+    };
+    browser_replay::run_observed(suite, target, None, evidence, progress)
 }
 
 #[cfg(not(feature = "browser"))]
@@ -569,6 +587,7 @@ fn run_browser(
     suite: &contract::browser::BrowserSuite,
     _binding: &contract::browser::BrowserBinding,
     evidence: &mut Evidence,
+    progress: ScenarioProgress<'_>,
 ) -> SuiteOutcome {
     let scenarios = suite
         .scenarios
@@ -580,7 +599,9 @@ fn run_browser(
                     Phase::Replay,
                 ));
             }
-            not_run(&scenario.id)
+            let result = not_run(&scenario.id);
+            progress(&result);
+            result
         })
         .collect();
     SuiteOutcome {
@@ -602,7 +623,12 @@ fn not_run(id: &str) -> SafeScenarioResult {
     }
 }
 
-fn run_command(suite: &LoadedSuite, run_id: &str, evidence: &mut Evidence) -> SuiteOutcome {
+fn run_command(
+    suite: &LoadedSuite,
+    run_id: &str,
+    evidence: &mut Evidence,
+    progress: ScenarioProgress<'_>,
+) -> SuiteOutcome {
     let RuntimeProfile::Managed { target, .. } = &suite.profile;
     let id = &suite.suite.id;
     let mut runtime = Runtime::new(&suite.profile, run_id);
@@ -612,14 +638,17 @@ fn run_command(suite: &LoadedSuite, run_id: &str, evidence: &mut Evidence) -> Su
         .scenarios
         .iter()
         .map(|scenario| {
-            if preparation.is_some() || runtime::is_cancelled() {
+            let result = if preparation.is_some() || runtime::is_cancelled() {
                 evidence.record(StepEvidence::not_run(
                     StepKey::new(id, &scenario.id, "command"),
                     Phase::Replay,
                 ));
-                return not_run(&scenario.id);
-            }
-            replay::run_with_evidence(id, scenario, target, run_id, evidence)
+                not_run(&scenario.id)
+            } else {
+                replay::run_with_evidence(id, scenario, target, run_id, evidence)
+            };
+            progress(&result);
+            result
         })
         .collect();
     let required = runtime.cleanup_required();

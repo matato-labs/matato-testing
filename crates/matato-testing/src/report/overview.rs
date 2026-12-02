@@ -36,6 +36,23 @@ pub fn terminal_overview(run: &RunSummary, evidence: Option<&Evidence>) -> Strin
     text
 }
 
+/// Format a single live row without waiting to measure the remaining rows.
+pub fn terminal_progress(scenario: &SafeScenarioResult, first: bool) -> String {
+    let mut text = String::new();
+    if first {
+        let _ = writeln!(text, "{:<38} {:<8} {:>10}", "Scenario", "Result", "Time");
+        let _ = writeln!(text, "{:-<38} {:-<8} {:-<10}", "", "", "");
+    }
+    let _ = writeln!(
+        text,
+        "{:<38} {:<8} {:>10}",
+        scenario.id.as_str(),
+        outcome(scenario.status),
+        time(scenario.elapsed),
+    );
+    text
+}
+
 fn terminal_table(run: &RunSummary) -> Table {
     let show_suite = run.suites.len() != 1 || run.suites[0].id.as_str() != run.selector.as_str();
     let first = usize::from(!show_suite);

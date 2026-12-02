@@ -2,9 +2,13 @@
 
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
     path::Path,
     process::{Child, Command, Output, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
 
 const SUITE: &str = ".matato-testing/suites/order-flow/suite.json";
@@ -63,22 +67,7 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
     let manifest = project.path().join(SUITE);
     fs::create_dir_all(manifest.parent().unwrap()).unwrap();
     fs::copy(source.join(SUITE), manifest).unwrap();
-    let git = |args: &[&str]| {
-        success(
-            Command::new("git")
-                .current_dir(project.path())
-                .args([
-                    "-c",
-                    "user.name=CLI Test",
-                    "-c",
-                    "user.email=cli@example.invalid",
-                ])
-                .args(args),
-        )
-    };
-    git(&["init", "-q"]);
-    git(&["add", "."]);
-    git(&["commit", "-qm", "Disposable pilot"]);
+    commit_manifests(project.path());
     let cli = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_matato-testing"))
             .current_dir(project.path())
@@ -122,6 +111,13 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
         let url = format!("http://{}", address.trim());
         let output = cli(&["execute", selector, "--url", &url]);
         assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let progress = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            progress.lines().any(|line| {
+                line.starts_with("order.accepted") && line.contains(&verdict.to_ascii_uppercase())
+            }),
+            "{progress}"
+        );
         let report = latest_report(output, &results);
         assert_ne!(report["run_id"], previous_run);
         previous_run = report["run_id"].clone();
@@ -138,4 +134,101 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
         assert!(fixture.0.try_wait().unwrap().is_none());
         assert_carts_removed(&url);
     }
+}
+
+fn commit_manifests(project: &Path) {
+    let git = |args: &[&str]| {
+        success(
+            Command::new("git")
+                .current_dir(project)
+                .args([
+                    "-c",
+                    "user.name=CLI Test",
+                    "-c",
+                    "user.email=cli@example.invalid",
+                ])
+                .args(args),
+        )
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "Disposable pilot"]);
+}
+
+#[test]
+fn execute_reports_a_scenario_before_its_suite_finishes() {
+    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", http.local_addr().unwrap());
+    let project = tempfile::tempdir().unwrap();
+    let manifest = project.path().join(SUITE);
+    fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    fs::write(
+        manifest,
+        serde_json::json!({
+            "version": 5, "kind": "http", "id": "order-flow", "base_url": url,
+            "scenarios": [
+                {"id": "order.first", "description": "Check first endpoint.", "steps": [
+                    {"id": "read", "method": "GET", "path": "/first", "status": 200}
+                ]},
+                {"id": "order.second", "description": "Check second endpoint.", "steps": [
+                    {"id": "read", "method": "GET", "path": "/second", "status": 200}
+                ]}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    commit_manifests(project.path());
+
+    let (release, gated) = mpsc::channel();
+    let server = thread::spawn(move || {
+        for (path, status) in [
+            ("/first", "200 OK"),
+            ("/second", "500 Internal Server Error"),
+        ] {
+            let (mut stream, _) = http.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with(&format!("GET {path} ")), "{line}");
+            while line != "\r\n" {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            }
+            if path == "/second" {
+                gated.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        }
+    });
+    let mut cli = Command::new(env!("CARGO_BIN_EXE_matato-testing"))
+        .current_dir(project.path())
+        .args(["execute", "order-flow", "--suite-mode", "parallel"])
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut progress = BufReader::new(cli.stderr.take().unwrap()).lines();
+    assert!(
+        progress.by_ref().map(Result::unwrap).any(|line| {
+            line.starts_with("order.first") && line.contains("PASS") && line.ends_with(" ms")
+        }),
+        "first result must appear before the second endpoint responds"
+    );
+    release.send(()).unwrap();
+    assert!(progress.map(Result::unwrap).any(|line| {
+        line.starts_with("order.second") && line.contains("FAIL") && line.ends_with(" ms")
+    }));
+    server.join().unwrap();
+    let output = cli.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = latest_report(output, &project.path().join(".matato-testing/results"));
+    assert_eq!(report["status"], "fail");
 }
