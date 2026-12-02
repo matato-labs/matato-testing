@@ -1,17 +1,21 @@
 use super::{Output, RunSummary, SuiteRow, assertion, display_label, status, step, suite_line};
-use crate::evidence::{Evidence, SafeScenarioResult, StepEvidence};
+use crate::evidence::{Evidence, SafeScenarioResult, StepEvidence, StepScope};
 use std::{collections::BTreeMap, fmt::Write};
 
-type ScenarioSteps<'a> = BTreeMap<&'a str, Vec<&'a StepEvidence>>;
+// None is suite-level authentication setup, not a scenario ID.
+type SuiteSteps<'a> = BTreeMap<Option<&'a str>, Vec<&'a StepEvidence>>;
 
 pub(super) fn markdown(out: &mut Output, run: &RunSummary, evidence: Option<&Evidence>) {
-    let mut by_suite = BTreeMap::<&str, ScenarioSteps<'_>>::new();
+    let mut by_suite = BTreeMap::<&str, SuiteSteps<'_>>::new();
     if let Some(evidence) = evidence {
         for step in &evidence.steps {
             by_suite
                 .entry(step.key.suite_id.as_str())
                 .or_default()
-                .entry(step.key.scenario_id.as_str())
+                .entry(match &step.key.scope {
+                    StepScope::Scenario(id) => Some(id.as_str()),
+                    StepScope::Authentication(_) => None,
+                })
                 .or_default()
                 .push(step);
         }
@@ -32,17 +36,24 @@ pub(super) fn markdown(out: &mut Output, run: &RunSummary, evidence: Option<&Evi
     }
 }
 
-fn suite_details(
+fn suite_details<'a>(
     out: &mut Output,
-    suite: &SuiteRow,
+    suite: &'a SuiteRow,
     evidence: Option<&Evidence>,
-    mut steps: ScenarioSteps<'_>,
+    mut steps: SuiteSteps<'a>,
 ) {
     out.raw(&format!("\n## {}\n", display_label(&suite.id, true)));
     out.row(&suite_line(suite, true));
+    if let (Some(evidence), Some(rows)) = (evidence, steps.remove(&None)) {
+        out.raw("\n### Authentication setup\n");
+        for row in rows {
+            out.row(&step::step_line(row, evidence, true, true));
+        }
+    }
     for scenario in &suite.scenarios {
         scenario_heading(out, scenario);
-        if let (Some(evidence), Some(rows)) = (evidence, steps.remove(scenario.id.as_str())) {
+        if let (Some(evidence), Some(rows)) = (evidence, steps.remove(&Some(scenario.id.as_str())))
+        {
             scenario_steps(out, evidence, rows);
         }
     }
@@ -81,7 +92,7 @@ fn scenario_heading(out: &mut Output, scenario: &SafeScenarioResult) {
     }
 }
 
-fn ungrouped(out: &mut Output, evidence: &Evidence, steps: ScenarioSteps<'_>) {
+fn ungrouped(out: &mut Output, evidence: &Evidence, steps: SuiteSteps<'_>) {
     for row in steps.into_values().flatten() {
         out.row(&step::step_line(row, evidence, true, true));
     }

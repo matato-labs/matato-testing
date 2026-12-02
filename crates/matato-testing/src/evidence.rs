@@ -89,16 +89,39 @@ impl fmt::Display for SafeValue {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StepKey {
     pub suite_id: SafeLabel,
-    pub scenario_id: SafeLabel,
+    pub scope: StepScope,
     pub step_id: SafeLabel,
     pub iteration: Option<usize>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StepScope {
+    Scenario(SafeLabel),
+    Authentication(SafeLabel),
+}
+
+impl StepScope {
+    fn label(&self) -> &SafeLabel {
+        match self {
+            Self::Scenario(label) | Self::Authentication(label) => label,
+        }
+    }
+}
+
 impl StepKey {
+    pub(crate) fn authentication(suite_id: &str, primitive: &str, primitive_id: &str) -> Self {
+        Self {
+            suite_id: SafeLabel::id(suite_id),
+            scope: StepScope::Authentication(SafeLabel::id(primitive)),
+            step_id: SafeLabel::id(primitive_id),
+            iteration: None,
+        }
+    }
+
     pub fn new(suite_id: &str, scenario_id: &str, step_id: &str) -> Self {
         Self {
             suite_id: SafeLabel::id(suite_id),
-            scenario_id: SafeLabel::id(scenario_id),
+            scope: StepScope::Scenario(SafeLabel::id(scenario_id)),
             step_id: SafeLabel::id(step_id),
             iteration: None,
         }
@@ -260,6 +283,9 @@ pub enum WebSocketAction {
 
 #[derive(Clone, Debug)]
 pub enum StepPayload {
+    Authentication {
+        http_status: Option<u16>,
+    },
     None(MissingReason),
     Http {
         request: Option<HttpRequest>,
@@ -418,7 +444,11 @@ impl Evidence {
             step = StepEvidence::not_run(step.key, step.phase);
         }
         // Charge owned data (including the duplicate key in a screenshot link).
-        let labels = [&step.key.suite_id, &step.key.scenario_id, &step.key.step_id];
+        let labels = [
+            &step.key.suite_id,
+            step.key.scope.label(),
+            &step.key.step_id,
+        ];
         let cost = 512 + 2 * labels.iter().map(|s| s.as_str().len()).sum::<usize>();
         if self.omitted == 0 && cost <= self.remaining {
             self.remaining -= cost;

@@ -1,5 +1,5 @@
 use super::{
-    Captures, Issue, Observation, classify, execute_inner, precondition_issue, step_evidence,
+    Captures, Issue, Observation, auth, classify, execute_inner, precondition_issue, step_evidence,
 };
 use crate::{
     contract::http::{Repeat, Step},
@@ -8,7 +8,6 @@ use crate::{
     runtime,
 };
 use std::time::{Duration, Instant};
-use url::Url;
 
 pub(super) fn not_run(
     evidence: &mut Evidence,
@@ -27,7 +26,7 @@ pub(super) fn not_run(
 
 pub(super) fn run(
     (step, repeat): (&Step, &Repeat),
-    target: &Url,
+    auth: &auth::Context<'_>,
     captured: &Captures,
     (key, phase): (StepKey, Phase),
     evidence: &mut Evidence,
@@ -44,7 +43,7 @@ pub(super) fn run(
         let mut observation = Observation::default();
         let result = execute_inner(
             step,
-            target,
+            auth,
             captured,
             &mut observation,
             Duration::from_millis(step.timeout_ms),

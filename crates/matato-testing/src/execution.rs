@@ -215,10 +215,7 @@ fn retain_scenario(suite: &mut Resolved, id: &str) -> bool {
             suite.suite.scenarios.retain(|scenario| scenario.id == id);
             !suite.suite.scenarios.is_empty()
         }
-        Resolved::Http(suite, _) => {
-            suite.scenarios.retain(|scenario| scenario.id == id);
-            !suite.scenarios.is_empty()
-        }
+        Resolved::Http(suite, _) => suite.retain_scenario(id),
         Resolved::Browser(suite, _) => {
             suite.scenarios.retain(|scenario| scenario.id == id);
             !suite.scenarios.is_empty()

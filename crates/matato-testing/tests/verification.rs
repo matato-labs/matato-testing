@@ -16,6 +16,8 @@ use std::{
 const SUITE: &str = ".matato-testing/suites/widget-check";
 const DRAFTS: &str = ".matato-testing/drafts";
 
+#[path = "verification/auth.rs"]
+mod auth;
 #[path = "verification/command.rs"]
 mod command;
 #[cfg(feature = "browser")]
@@ -43,12 +45,16 @@ impl Project {
     }
 
     fn cli(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_matato-testing"))
+        self.cli_command(args).output().unwrap()
+    }
+
+    fn cli_command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_matato-testing"));
+        command
             .current_dir(self.dir.path())
             .args(args)
-            .env("MATATO_TEST_ONLY_MARKER", "synthetic-not-a-credential")
-            .output()
-            .unwrap()
+            .env("MATATO_TEST_ONLY_MARKER", "synthetic-not-a-credential");
+        command
     }
 
     fn policy(&self, value: Value) {
@@ -312,11 +318,20 @@ fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
     let project = Project::new(&listener);
     fs::remove_file(project.path("fixture.json")).unwrap();
     let suite = json!({"version":5,"kind":"http","id":"publish-and-poll","base_url":project.url,
+    "authentication":[
+        {"primitive":"user","primitive_id":"operator","source":{"type":"endpoint","request":{
+            "method":"POST","path":"/login","status":201,
+            "headers":[["X-Login-Key",{"env":"MATATO_JOB_KEY"}]],
+            "body":{"credentials":[{"env":"MATATO_JOB_PASSWORD"}]}
+        },"token_pointer":"/auth/token"}},
+        {"primitive":"client","primitive_id":"operator","source":{"type":"env","var":"MATATO_JOB_READER"}}
+    ],
     "scenarios":[{"id":"publish-and-poll","description":"A job returns its original value.","steps":[
         {"id":"publish","method":"POST","path":"/publish","query":[["tag","one"],["tag","two"]],
-            "headers":[["Authorization","Bearer test-only-secret"]],"body":{"value":"widget"},
+            "auth":{"method":"bearer","primitive":"user","primitive_id":"operator"},"body":{"value":"widget"},
             "status":202,"capture":{"name":"job","pointer":"/id"}},
         {"id":"poll","method":"POST","url":format!("{}poll?view=full",project.url),
+            "auth":{"method":"bearer","primitive":"client","primitive_id":"operator"},
             "body":{"job_id":null},"body_captures":{"/job_id":"job"},"status":200,
             "expect_body":{"state":"done","result":"widget","updated_at":"{{string}}"},
             "poll":{"timeout_ms":2000,"interval_ms":25}},
@@ -328,6 +343,12 @@ fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
     assert!(String::from_utf8_lossy(&review.stdout).contains("A job returns its original value."));
     let server = thread::spawn(move || {
         for (request, expected, status, response) in [
+            (
+                "POST /login",
+                Some(json!({"credentials":["job-password-\"\\&+✓"]})),
+                201,
+                r#"{"auth":{"token":"job-writer-token"}}"#,
+            ),
             (
                 "POST /publish?tag=one&tag=two",
                 Some(json!({"value":"widget"})),
@@ -356,15 +377,45 @@ fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
             } else {
                 assert!(body.is_empty());
             }
-            if status == 202 {
-                assert_eq!(headers["authorization"], "Bearer test-only-secret");
+            let authorization = headers.get("authorization").map(String::as_str);
+            match request {
+                "POST /login" => {
+                    assert_eq!(authorization, None);
+                    assert_eq!(headers["x-login-key"], "job-login-key");
+                }
+                "POST /publish?tag=one&tag=two" => {
+                    assert_eq!(authorization, Some("Bearer job-writer-token"))
+                }
+                "POST /poll?view=full" => {
+                    assert_eq!(authorization, Some("Bearer job-reader-token"))
+                }
+                _ => assert_eq!(authorization, None),
             }
             write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
         }
     });
-    let (_, report) = read_report(project.cli(&["execute", "*", "--verbose"]), 0);
+    let output = project
+        .cli_command(&["execute", "*", "--verbose"])
+        .env("MATATO_JOB_PASSWORD", "job-password-\"\\&+✓")
+        .env("MATATO_JOB_KEY", "job-login-key")
+        .env("MATATO_JOB_READER", "job-reader-token")
+        .output()
+        .unwrap();
+    let progress = String::from_utf8_lossy(&output.stderr).into_owned();
+    let (path, report) = read_report(output, 0);
     assert!(report.contains("Scenario publish-and-poll: pass"));
-    assert!(!report.contains("test-only-secret"));
+    assert!(report.contains("Authentication publish-and-poll/user/operator (setup): pass"));
+    let snapshot = fs::read_to_string(path).unwrap();
+    for secret in [
+        "job-password",
+        "job-login-key",
+        "job-writer-token",
+        "job-reader-token",
+    ] {
+        assert!(
+            !report.contains(secret) && !progress.contains(secret) && !snapshot.contains(secret)
+        );
+    }
     assert_eq!(fs::read_to_string(manifest).unwrap(), suite.to_string());
     server.join().unwrap();
 }
@@ -389,8 +440,10 @@ fn parallel_suites_overlap_and_check_every_http_iteration() {
         &project,
         &json!({
             "version":5,"kind":"http","id":"a-repeat","base_url":project.url,
+            "authentication":[{"primitive":"user","primitive_id":"operator","source":{"type":"env","var":"MATATO_TEST_LEFT"}}],
             "scenarios":[{"id":"a-repeat","steps":[
                 {"id":"read","method":"GET","path":"/jobs","status":200,"repeat":{"count":3,"mode":"parallel"},
+                    "auth":{"method":"bearer","primitive":"user","primitive_id":"operator"},
                     "expect_body":{"jobs":[{"state":"done","updated_at":"{{string}}"}]}},
                 {"id":"after","method":"GET","path":"/after","status":200}
             ]}]
@@ -400,14 +453,23 @@ fn parallel_suites_overlap_and_check_every_http_iteration() {
         &project,
         &json!({
             "version":5,"kind":"http","id":"b-ready","base_url":format!("http://{}", other.local_addr().unwrap()),
-            "scenarios":[{"id":"b-ready","steps":[{"id":"ready","method":"GET","path":"/ready","status":204}]}]
+            "authentication":[{"primitive":"user","primitive_id":"operator","source":{"type":"env","var":"MATATO_TEST_RIGHT"}}],
+            "scenarios":[{"id":"b-ready","steps":[{"id":"ready","method":"GET","path":"/ready","status":204,
+                "auth":{"method":"bearer","primitive":"user","primitive_id":"operator"}}]}]
         }),
     );
     let server = thread::spawn(move || {
         let streams: Vec<_> = (0..3)
-            .map(|_| accept_request(&listener, "GET /jobs"))
+            .map(|_| {
+                let mut stream = accept(&listener, "GET /jobs");
+                let (headers, _) = read_request(&mut stream, "GET /jobs");
+                assert_eq!(headers["authorization"], "Bearer left-token");
+                stream
+            })
             .collect();
-        let mut ready = accept_request(&other, "GET /ready");
+        let mut ready = accept(&other, "GET /ready");
+        let (headers, _) = read_request(&mut ready, "GET /ready");
+        assert_eq!(headers["authorization"], "Bearer right-token");
         ready
             .write_all(b"HTTP/1.1 204 Fixture\r\nConnection: close\r\n\r\n")
             .unwrap();
@@ -426,7 +488,12 @@ fn parallel_suites_overlap_and_check_every_http_iteration() {
         listener
     });
     let (path, report) = read_report(
-        project.cli(&["execute", "*", "--suite-mode", "parallel", "--verbose"]),
+        project
+            .cli_command(&["execute", "*", "--suite-mode", "parallel", "--verbose"])
+            .env("MATATO_TEST_LEFT", "left-token")
+            .env("MATATO_TEST_RIGHT", "right-token")
+            .output()
+            .unwrap(),
         1,
     );
     let latest: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
@@ -564,6 +631,17 @@ fn blocks_out_of_scope_or_unowned_writes_before_any_fixture_io() {
         m["recipe"]["scenarios"][0]["steps"][0]["query"] = json!([["mode", "other"]]);
     });
     assert!(project.try_stage(&query).is_err());
+    let mut auth_config = draft.clone();
+    change_manifest(&mut auth_config, |m| {
+        m["recipe"]["authentication"] = json!([])
+    });
+    assert!(project.try_stage(&auth_config).is_err());
+    let mut auth_step = draft.clone();
+    change_manifest(&mut auth_step, |m| {
+        m["recipe"]["scenarios"][0]["steps"][0]["auth"] =
+            json!({"method":"bearer","primitive":"user","primitive_id":"operator"});
+    });
+    assert!(project.try_stage(&auth_step).is_err());
     let mut socket = draft.clone();
     change_manifest(&mut socket, |m| {
         m["recipe"]["scenarios"][0]["steps"][0] = json!({"id":"connect","connection":"events",

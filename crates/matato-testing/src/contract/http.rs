@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ureq::http::Method;
 use url::Url;
 
+pub(crate) mod auth;
 pub mod socket;
 
 #[derive(Deserialize)]
@@ -15,6 +16,8 @@ pub struct HttpSuite {
     pub id: String,
     kind: Option<String>,
     base_url: Option<String>,
+    #[serde(default, deserialize_with = "auth::present")]
+    authentication: Option<Vec<auth::Identity>>,
     pub scenarios: Vec<HttpScenario>,
 }
 
@@ -43,6 +46,13 @@ impl ScenarioStep {
         }
     }
 
+    pub(crate) fn as_http(&self) -> Option<&Step> {
+        match self {
+            Self::Http(step) => Some(step.as_ref()),
+            Self::Socket(_) => None,
+        }
+    }
+
     fn capture(&self) -> Option<&Capture> {
         match self {
             Self::Http(step) => step.capture.as_ref(),
@@ -64,6 +74,8 @@ pub struct Step {
     pub url: Option<String>,
     #[serde(default)]
     pub headers: Vec<(String, String)>,
+    #[serde(default, deserialize_with = "auth::present")]
+    pub(crate) auth: Option<auth::AuthRef>,
     #[serde(default)]
     pub query: Vec<(String, String)>,
     #[serde(default, deserialize_with = "json_body")]
@@ -158,8 +170,19 @@ pub(super) fn validate_suite(
             return Err("invalid direct HTTP manifest".into());
         }
         base_url(suite.base_url.as_deref().ok_or("missing base_url")?)?;
-    } else if suite.version != 2 || suite.kind.is_some() || suite.base_url.is_some() {
+    } else if suite.version != 2
+        || suite.kind.is_some()
+        || suite.base_url.is_some()
+        || suite.authentication.is_some()
+    {
         return Err("invalid verified HTTP recipe".into());
+    }
+    let mut identities = BTreeSet::new();
+    for identity in suite.authentication.iter().flatten() {
+        identity.validate()?;
+        if !identities.insert(identity.key()) {
+            return Err("duplicate authentication identity".into());
+        }
     }
     let mut ids = BTreeSet::new();
     for scenario in &mut suite.scenarios {
@@ -167,11 +190,49 @@ pub(super) fn validate_suite(
             .validate(direct)
             .map_err(|e| format!("scenario {}: {e}", scenario.id))?;
         unique(&mut ids, &scenario.id)?;
+        if scenario.auth_keys().any(|key| !identities.contains(&key)) {
+            return Err("unknown authentication identity".into());
+        }
     }
     Ok(suite)
 }
 
+impl HttpSuite {
+    pub(crate) fn authentication(&self) -> &[auth::Identity] {
+        self.authentication.as_deref().unwrap_or_default()
+    }
+
+    pub(crate) fn supports_authentication(&self) -> bool {
+        self.version == 5 && self.kind.as_deref() == Some("http")
+    }
+
+    pub(crate) fn retain_scenario(&mut self, id: &str) -> bool {
+        self.scenarios.retain(|scenario| scenario.id == id);
+        if let Some(identities) = &mut self.authentication {
+            let keys: BTreeSet<_> = self
+                .scenarios
+                .iter()
+                .flat_map(HttpScenario::auth_keys)
+                .collect();
+            identities.retain(|identity| keys.contains(&identity.key()));
+        }
+        !self.scenarios.is_empty()
+    }
+}
+
 impl HttpScenario {
+    pub(crate) fn auth_steps(&self) -> impl Iterator<Item = (&Step, &auth::AuthRef)> {
+        self.steps
+            .iter()
+            .filter_map(ScenarioStep::as_http)
+            .chain(self.cleanup.iter())
+            .filter_map(|step| Some((step, step.auth.as_ref()?)))
+    }
+
+    pub(crate) fn auth_keys(&self) -> impl Iterator<Item = auth::IdentityKey<'_>> {
+        self.auth_steps().map(|(_, reference)| reference.key())
+    }
+
     fn validate(&mut self, direct: bool) -> Result<(), String> {
         if self.steps.is_empty() {
             return Err("scenario must contain at least one step".into());
@@ -205,10 +266,7 @@ impl HttpScenario {
 
 impl Step {
     pub fn segments(&self) -> impl Iterator<Item = &str> {
-        self.path
-            .trim_start_matches('/')
-            .split('/')
-            .filter(|segment| !segment.is_empty())
+        segments(&self.path)
     }
 
     fn validate_mode(&mut self, direct: bool, captures: &BTreeSet<&str>) -> Result<(), String> {
@@ -324,6 +382,9 @@ impl Step {
         {
             return Err("invalid HTTP request header".into());
         }
+        if self.auth.is_some() && self.has_auth_header_conflict() {
+            return Err("auth cannot be combined with Authorization or Host headers".into());
+        }
         if let Some(poll) = &self.poll
             && (!(1..=MAX_TIMEOUT_MS).contains(&poll.timeout_ms)
                 || !(1..=poll.timeout_ms).contains(&poll.interval_ms))
@@ -333,11 +394,19 @@ impl Step {
         Ok(())
     }
 
+    pub(crate) fn has_auth_header_conflict(&self) -> bool {
+        self.headers.iter().any(|(name, _)| {
+            name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("host")
+        })
+    }
+
     fn verified_options(&self) -> bool {
-        matches!(
-            self.method,
-            Method::GET | Method::POST | Method::PUT | Method::PATCH | Method::DELETE
-        ) && self.headers.is_empty()
+        self.auth.is_none()
+            && matches!(
+                self.method,
+                Method::GET | Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+            )
+            && self.headers.is_empty()
             && self.query.is_empty()
             && self.body_text.is_none()
             && self.body_bytes.is_none()
@@ -352,6 +421,12 @@ impl Step {
             && (200..300).contains(&self.status)
             && pointer(&capture.pointer)
     }
+}
+
+fn segments(path: &str) -> impl Iterator<Item = &str> {
+    path.trim_start_matches('/')
+        .split('/')
+        .filter(|segment| !segment.is_empty())
 }
 
 pub fn variable(segment: &str) -> Option<&str> {
