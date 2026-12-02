@@ -22,6 +22,7 @@ HTML = b'''<!doctype html><meta charset=utf-8><title>Synthetic widgets</title>
 <button id=add>Create</button><button id=change>Update</button><button id=remove>Delete</button>
 <button id=deny>Forbidden</button><p data-testid=status></p><p data-testid=session></p><section id=widget></section>
 <button id=load-value>Load value</button><p data-testid=pending-value>Loading</p>
+<button id=use-saved>Open saved view</button><button id=use-other>Open other view</button>
 <p data-testid=duplicate-value>Loading</p><input data-testid=duplicate-value value='Synthetic Beta'>
 <script src=/app.js defer></script>'''
 SCRIPT = b'''const el = (id) => document.getElementById(id);
@@ -61,6 +62,19 @@ el('deny').onclick = async () => {
   await fetch('/forbidden', {method: 'POST'});
   status.textContent = 'Forbidden reached';
 };
+el('use-saved').onclick = () => {
+  const socket = new WebSocket('ws://' + location.host + '/notifications');
+  socket.onclose = async () => {
+    const response = await fetch('/entries/row-1?view=saved');
+    if (!response.ok) return;
+    history.pushState({}, '', '/saved/row-1?view=saved');
+    status.textContent = await response.text();
+  };
+};
+el('use-other').onclick = async () => {
+  const response = await fetch('/entries/row-1?view=other');
+  status.textContent = await response.text();
+};
 read();'''
 
 
@@ -81,6 +95,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path == '/notifications':
+            audit('SOCKET')
+            return self.reply(status=403)
+        if self.path == '/entries/row-1?view=other':
+            audit('OTHER_VIEW')
+            return self.reply(b'Other view', 'text/plain')
         if self.path == '/ready':
             if Path('hold-proof').exists() and self.headers.get(OWNER) != RUN:
                 Path('proof-started').touch()
@@ -97,6 +117,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(SCRIPT, 'application/javascript')
         if self.path == '/widget':
             return self.reply(json.dumps(self.server.row).encode())
+        if self.path == '/entries/row-1?view=saved':
+            audit('SAVED_VIEW')
+            return self.reply(b'Saved view loaded', 'text/plain')
         self.reply(b'<!doctype html><title>Page not found</title>', 'text/html', status=404)
 
     def mutate(self):

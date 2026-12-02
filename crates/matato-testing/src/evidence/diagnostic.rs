@@ -9,6 +9,7 @@ pub enum Diagnostic {
     StaleCandidate,
     FixturePolicy,
     BrowserScopeDenied,
+    BrowserRequestLimit,
     CandidateAttempted,
     MissingBinding,
     BindingMismatch,
@@ -75,6 +76,7 @@ impl Diagnostic {
         match self {
             Self::FixtureUnavailable => "fixture unavailable",
             Self::BrowserScopeDenied => "browser traffic outside operator fixture policy",
+            Self::BrowserRequestLimit => "browser request limit exceeded",
             Self::PlatformUnavailable => "platform unavailable",
             Self::PreconditionFailed => "precondition failed",
             Self::SetupFailed => "setup failed",

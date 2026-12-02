@@ -1,7 +1,7 @@
 use super::policy::Target;
 use crate::browser_replay::{
     IO_BOUND,
-    gateway::{REQUEST_LIMIT, RESPONSE_LIMIT, agent, bounded_agent, safe_page_url},
+    gateway::{RESPONSE_LIMIT, agent, bounded_agent, safe_page_url},
 };
 use crate::{evidence::Diagnostic, runtime};
 use playwright_rs::{
@@ -46,6 +46,14 @@ impl Traffic {
             })
     }
 
+    pub fn charge(&self, limit: usize) -> bool {
+        if self.requests.fetch_add(1, Relaxed) < limit {
+            return true;
+        }
+        self.mark(Diagnostic::BrowserRequestLimit);
+        false
+    }
+
     pub fn issue(&self) -> Option<Diagnostic> {
         self.issue.get().copied()
     }
@@ -77,6 +85,9 @@ impl Gateway {
             self.traffic.mark(Diagnostic::TransportFailed);
             return route.abort(None).await;
         }
+        if !self.traffic.charge(self.target.policy.request_limit) {
+            return route.abort(None).await;
+        }
         let request = route.request();
         let Some(upstream) = self.request(&request) else {
             self.traffic.deny();
@@ -100,11 +111,7 @@ impl Gateway {
 
     fn request(&self, request: &Request) -> Option<Upstream<Vec<u8>>> {
         let url = safe_page_url(&self.target.origin, &request.url())?;
-        if self.traffic.requests.fetch_add(1, Relaxed) >= REQUEST_LIMIT
-            || request.frame()?.guid() != self.frame
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
+        if request.frame()?.guid() != self.frame || url.fragment().is_some() {
             return None;
         }
         let method = request.method();
@@ -116,12 +123,13 @@ impl Gateway {
             .uri(url.as_str())
             .header(OWNER, &self.run_id);
         let builder = if method == "GET" {
-            if !body.is_empty() || !policy.get.contains(url.path()) {
+            if !body.is_empty() || !policy.allows_read(&url) {
                 return None;
             }
             builder
         } else {
-            if body.len() > BODY_LIMIT
+            if url.query().is_some()
+                || body.len() > BODY_LIMIT
                 || !policy
                     .write
                     .get(method)

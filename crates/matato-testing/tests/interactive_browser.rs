@@ -212,6 +212,63 @@ mod native {
 
     #[test]
     #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
+    fn replays_scoped_spa_reads_with_notifications_offline() {
+        let project = Project::new();
+        project.policy("stop");
+        let root = project.dir.path();
+        let policy_path = root.join("policy.json");
+        let mut policy: Value = serde_json::from_slice(&fs::read(&policy_path).unwrap()).unwrap();
+        policy["get"].as_array_mut().unwrap().extend([
+            json!("/entries/{id}?view=saved"),
+            json!("/saved/{id}?view=saved"),
+        ]);
+        fs::write(&policy_path, policy.to_string()).unwrap();
+        let mut suite = manifest();
+        suite["scenarios"][0]["steps"] = json!([
+            {"id":"home","action":"navigate","path":"/"},
+            {"id":"show-saved","action":"click","selector":{"role":"button","name":"Open saved view"}},
+            {"id":"saved-view","action":"assert_text","selector":{"test_id":"status"},"text":"Saved view loaded"},
+            {"id":"selected-url","action":"assert_url","path":"/saved/row-1?view=saved"},
+        ]);
+        save(root, &suite);
+
+        let report = project.execute(SCENARIO, 2);
+        assert!(
+            report.contains("outside operator fixture policy"),
+            "{report}"
+        );
+        policy["offline_websocket"] = json!(["/notifications"]);
+        fs::write(&policy_path, policy.to_string()).unwrap();
+        project.execute(SCENARIO, 0);
+
+        suite["scenarios"][0]["steps"].as_array_mut().unwrap().extend([
+            json!({"id":"show-other","action":"click","selector":{"role":"button","name":"Open other view"}}),
+            json!({"id":"other-view","action":"assert_text","selector":{"test_id":"status"},"text":"Other view"}),
+        ]);
+        save(root, &suite);
+        let report = project.execute(SCENARIO, 2);
+        assert!(
+            report.contains("outside operator fixture policy"),
+            "{report}"
+        );
+
+        policy["request_limit"] = json!(1);
+        fs::write(&policy_path, policy.to_string()).unwrap();
+        let report = project.execute(SCENARIO, 2);
+        assert!(
+            report.contains("browser request limit exceeded"),
+            "{report}"
+        );
+        project.audit(&[
+            &["START", "STOP"],
+            &["START", "SAVED_VIEW", "STOP"],
+            &["START", "SAVED_VIEW", "STOP"],
+            &["START", "STOP"],
+        ]);
+    }
+
+    #[test]
+    #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
     fn value_assertions_wait_for_unique_input_and_fail_on_placeholders() {
         let project = Project::new();
         project.policy("stop");

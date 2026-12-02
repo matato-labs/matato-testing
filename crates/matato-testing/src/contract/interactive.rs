@@ -1,5 +1,9 @@
 //! Direct browser suites declare actions, never a target or executable code.
-use super::{browser::Selector, http::literal_path, validate_id};
+use super::{
+    browser::Selector,
+    http::{literal_path, path_segment},
+    validate_id,
+};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -84,6 +88,22 @@ impl Suite {
     }
 }
 
+pub(crate) fn literal_target(target: &str) -> bool {
+    let (path, query) = target
+        .split_once('?')
+        .map_or((target, None), |(path, query)| (path, Some(query)));
+    target.len() <= 512 && literal_path(path) && query.is_none_or(literal_query)
+}
+
+fn literal_query(query: &str) -> bool {
+    let mut keys = BTreeSet::new();
+    query.split('&').all(|pair| {
+        pair.split_once('=').is_some_and(|(key, value)| {
+            path_segment(key) && (value.is_empty() || path_segment(value)) && keys.insert(key)
+        })
+    })
+}
+
 fn valid_id(id: &str) -> bool {
     id.len() <= 64 && id != "runtime" && validate_id(id).is_ok()
 }
@@ -163,8 +183,7 @@ impl Action {
 
     fn valid(&self) -> bool {
         let literal = |value: &str| value.len() <= 4096 && !value.contains('\0');
-        self.path()
-            .is_none_or(|path| path.len() <= 512 && literal_path(path))
+        self.path().is_none_or(literal_target)
             && self.selector().is_none_or(|s| match s {
                 Selector::TestId { test_id } => !test_id.is_empty() && literal(test_id),
                 Selector::Role { name, .. } => !name.is_empty() && literal(name),

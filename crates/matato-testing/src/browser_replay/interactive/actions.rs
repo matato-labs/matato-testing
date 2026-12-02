@@ -86,9 +86,17 @@ impl Session {
             })
             .await?;
         let traffic = self.traffic.clone();
+        let target = self.target.clone();
+        let active = self.active.clone();
         context
             .route_web_socket("**/*", move |socket| {
-                traffic.deny();
+                // No upstream WebSocket is ever opened, even for an optional channel.
+                if active.load(Relaxed)
+                    && !(traffic.charge(target.policy.request_limit)
+                        && target.closes_offline(socket.url()))
+                {
+                    traffic.deny();
+                }
                 async move { socket.close(None).await }
             })
             .await?;
@@ -184,10 +192,7 @@ impl Session {
         let page = self.page.as_ref().ok_or(TRANSPORT)?;
         let url = safe_page_url(&self.target.origin, &page.url())
             .ok_or((StepStatus::Blocked, Diagnostic::BrowserScopeDenied))?;
-        if url.query().is_some()
-            || url.fragment().is_some()
-            || !self.target.policy.get.contains(url.path())
-        {
+        if !self.target.policy.allows_read(&url) {
             return Err((StepStatus::Blocked, Diagnostic::BrowserScopeDenied));
         }
         result
