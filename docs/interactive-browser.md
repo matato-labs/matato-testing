@@ -1,0 +1,66 @@
+# Interactive browser suites (V6)
+
+Save a declarative suite at `.matato-testing/suites/<suite-id>/suite.json`. Use `version: 6`, `kind: "interactive_browser"`, the matching suite `id`, and the operator's `fixture` ID. Each scenario has an `id`, optional `description`, and ordered `steps`. The suite does not contain a URL, executable code, setup commands, or credentials. See the [synthetic CRUD manifest](../crates/matato-testing/tests/fixtures/browser/crud.json) for a complete example.
+
+Each step has an `id`, `action`, optional `description`, and optional `timeout_ms` (1–30000; default 5000). A suite contains up to 16 scenarios. Each scenario contains 1–64 steps, starts with `navigate`, and includes at least one assertion.
+
+| Action | Fields | Behavior |
+| --- | --- | --- |
+| `navigate` | `path` | Navigate to a scoped fixture page. |
+| `fresh_context` | `path` | Close the current browser context and navigate in a new one with empty browser storage. The server fixture stays running. |
+| `reload` | — | Reload the current page in the same context. |
+| `click`, `check`, `uncheck` | `selector` | Apply one interaction to a unique element. |
+| `fill`, `select` | `selector`, `value` | Fill a field or select an option by its value, not its label. |
+| `assert_visible` | `selector` | Require one visible match. |
+| `assert_absent` | `selector` | Require zero matches, not just a hidden test-ID match. |
+| `assert_text` | `selector`, `text` | Require one match with exact text content. |
+| `assert_value` | `selector`, `value` | Require one match with the exact input value. |
+| `assert_url` | `path` | Require the exact fixture origin and path. |
+
+Use `{ "role": "button", "name": "Save" }` or `{ "test_id": "widget-name" }`. Role names are exact accessible names. Use literal absolute paths relative to the fixture origin (for example, `/widgets`); do not use queries, fragments, encoded paths, or patterns. Wait for a meaningful completion state before asserting absence or changing contexts. Only read-only assertions poll for a result. The runner sends each interaction once; Playwright may wait for actionability before dispatch. Context creation and teardown have separate infrastructure bounds.
+
+Use text, selectors, and values from synthetic fixtures only. `describe` shows action names and any descriptions, not inputs or expected values. Do not copy sensitive data into IDs or descriptions. Replay does not save screenshots, request bodies, DOM values, or raw Playwright errors.
+
+## Operator fixture policy
+
+Create a separate trusted JSON policy. Set `MATATO_INTERACTIVE_FIXTURE_POLICY` to its absolute path. Do not generate or modify the policy from suite content. The policy and its executable files are trusted infrastructure; keep them outside the suite and prevent untrusted changes in CI. The fixture must not have production data, credentials, or external dependencies.
+
+```json
+{
+  "version": 1,
+  "fixture": "widget-fixture",
+  "ready_path": "/ready",
+  "get": ["/", "/app.js", "/widget"],
+  "write": { "POST": ["/widget"], "PATCH": ["/widget"], "DELETE": ["/widget"] },
+  "runtime": {
+    "kind": "managed",
+    "target": "http://127.0.0.1:18765",
+    "start": { "program": "fixture", "args": ["start"], "cwd": ".", "timeout_ms": 3000 },
+    "readiness": { "program": "fixture", "args": ["ready"], "cwd": ".", "timeout_ms": 3000 },
+    "stop": { "program": "fixture", "args": ["stop"], "cwd": ".", "timeout_ms": 3000 }
+  }
+}
+```
+
+Paths in lifecycle commands are relative to the policy directory. The fixture must bind a dedicated numeric HTTP loopback origin with an explicit nondefault port. Use the existing [managed lifecycle contract](v1-contract.md): `start` creates fresh state owned by `MATATO_RUN_ID`, `readiness` waits for it, and `stop` verifies removal of the owned service and data, including after a partial setup. The runner supplies only `MATATO_TARGET` and `MATATO_RUN_ID` to these commands. Do not attach to an existing service or destroy resources with a different owner. After readiness, `ready_path` must return HTTP 200 and exactly `{"run_id":"<actual fixture run ID>","state":"empty","synthetic":true}`. Read it from the real fixture state; do not copy it from a request. The runner starts and stops a separate fixture for each scenario.
+
+List exact bodyless GET paths under `get` only when they are read-only. `write` maps each allowed write method (`POST`, `PUT`, `PATCH`, `DELETE`) to exact paths. Do not list the readiness or teardown endpoints in the browser scope. The gateway adds `X-Matato-Run-Id` to each forwarded request. The fixture must check it against its own run ID **before** serving browser requests or mutating state. The ID is an ownership marker, not a credential. The browser does not choose this header. A write can be bodyless or use a bounded JSON, URL-encoded form, or `text/plain;charset=UTF-8` body. The gateway forwards no browser credentials, cookies, or arbitrary headers.
+
+Interactive replay uses an isolated Linux network namespace for the driver and browser, with the Chromium sandbox left enabled. The native gateway is the only HTTP path to the host fixture. It forwards same-origin main-frame traffic with a limit of 64 requests per scenario, 64 KiB per request body and 2 MiB per response. It rejects redirects and strips cookies and other response headers except content type. The gateway adds a restrictive content security policy: use named, scoped same-origin script assets, not inline scripts. It disables popups, workers, downloads and WebSocket access. Manifests have no script evaluation or browser settings. V4 still uses its read-only rules without JavaScript.
+
+The runner reserves a marker next to the canonical policy file (`policy.json` → `policy.interactive-active`) before starting any scenario. It removes the marker only after safe cleanup. Do not reuse a policy or remove its marker after unsafe teardown, a supervisor crash, or `SIGKILL` until an operator verifies that the fixture and browser are gone. Use one canonical policy per owned target. A different file is not a way to bypass a stale marker. `SIGINT` and `SIGTERM` stop replay and allow bounded cleanup; allow enough termination grace for browser and fixture teardown.
+
+## Review and run unattended
+
+Use [the pinned browser provision](cli.md#optional-browser-adapter) on Linux with `/usr/bin/unshare` and unprivileged user and network namespaces enabled. No downloads occur during replay. Use a disposable worker and configure the trusted policy separately from the manifest:
+
+```sh
+export MATATO_BROWSER_DRIVER_DIR=/absolute/path/to/driver
+export MATATO_BROWSER_CHROMIUM=/absolute/path/to/chrome
+export MATATO_INTERACTIVE_FIXTURE_POLICY=/absolute/path/to/policy.json
+
+matato-testing describe widget-crud
+matato-testing execute widget-crud --fixture widget-fixture --verbose
+```
+
+Select a suite or scenario explicitly. Wildcard discovery excludes V6 and parallel mode rejects it. Do not pass `--url` or `--profile`: the target and lifecycle come only from the operator policy. No staged verification, agent, healing, or retries are required. A mismatch exits `1`. A missing fixture or browser, denied scope, uncompleted interaction, cancellation, or unsafe cleanup exits `2`. Cleanup still runs after an assertion failure, and unsafe cleanup stops further scenarios. Use the current console result and `.matato-testing/results/latest.json` as described in the [CLI docs](cli.md#reports).

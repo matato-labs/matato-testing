@@ -42,6 +42,8 @@ use tokio::{
 };
 use url::Url;
 
+pub(crate) mod interactive;
+
 const IO_BOUND: Duration = Duration::from_secs(5);
 const LAUNCH_BOUND: Duration = Duration::from_secs(15);
 const DRIVER_VERSION: &str = "1.65.1";
@@ -218,7 +220,7 @@ impl Replay<'_> {
         }
 
         let start = Instant::now();
-        let Ok((private, sink, proxy, process)) = local_process(files) else {
+        let Ok((private, sink, proxy, process)) = local_process(files, false) else {
             let issue = Some(Diagnostic::PlatformUnavailable);
             self.record(evidence, "browser-setup", Phase::Setup, start, issue);
             return (self.unstarted(evidence, issue), Cleanup::NotRequired);
@@ -278,12 +280,13 @@ impl Replay<'_> {
 
 fn local_process(
     files: &Files,
+    isolated: bool,
 ) -> std::io::Result<(tempfile::TempDir, TcpListener, String, Driver)> {
     let private = tempfile::tempdir_in("/tmp")?;
     // Hold the port without forwarding: any traffic that evades routing cannot reach the target.
     let sink = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     let proxy = format!("http://{}", sink.local_addr()?);
-    let process = Driver::spawn(files, private.path())?;
+    let process = Driver::spawn(files, private.path(), isolated)?;
     Ok((private, sink, proxy, process))
 }
 
@@ -297,8 +300,17 @@ struct Driver {
 }
 
 impl Driver {
-    fn spawn(files: &Files, private: &Path) -> std::io::Result<Self> {
-        let mut command = Command::new(&files.node);
+    fn spawn(files: &Files, private: &Path, isolated: bool) -> std::io::Result<Self> {
+        let mut command = if isolated {
+            // No host interfaces or routes. Only the Rust gateway can reach the fixture.
+            let mut command = Command::new("/usr/bin/unshare");
+            command
+                .args(["--user", "--map-current-user", "--net", "--"])
+                .arg(&files.node);
+            command
+        } else {
+            Command::new(&files.node)
+        };
         command
             .arg(&files.cli)
             .arg("run-driver")

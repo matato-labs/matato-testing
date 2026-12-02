@@ -67,9 +67,48 @@ jobs:
           cargo fetch --locked --manifest-path examples/pilot/Cargo.toml
       - run: cargo test --workspace --locked --offline
 
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Provision pinned native browser
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir matato-browser
+          cd matato-browser
+          npm pack playwright-core@1.65.1 --ignore-scripts
+          echo '86a3e9cfb6e548c3f1595768784d728814b35ec2a254e77693e9230af994cb00f618f3b60ddf477dc5a7abd34dd061db3590c5819f497c116bf97e7f04ba34ab  playwright-core-1.65.1.tgz' | sha512sum --check
+          tar -xzf playwright-core-1.65.1.tgz
+          ln -s "$(command -v node)" node
+          # Ubuntu AppArmor can restrict unprivileged user namespaces. Keep the
+          # Chromium sandbox enabled; allow namespaces on this disposable VM.
+          if ! unshare --user --map-current-user --net true; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            unshare --user --map-current-user --net true
+          fi
+          PLAYWRIGHT_BROWSERS_PATH="$PWD/browsers" ./node package/cli.js install --with-deps chromium --no-shell
+          {
+            echo "MATATO_BROWSER_DRIVER_DIR=$PWD"
+            echo "MATATO_BROWSER_CHROMIUM=$PWD/browsers/chromium-1255/chrome-linux64/chrome"
+          } >> "$GITHUB_ENV"
+      - name: Replay synthetic browser regression suites
+        run: |
+          cargo fetch --locked
+          cargo test --features browser --locked --offline --test interactive_browser -- --include-ignored
+          cargo test --features browser --locked --offline --test verification browser_staged_and_saved_replay_use_operator_scope_and_application_state_evidence -- --ignored
+
   ci:
     if: always()
-    needs: [matis, checks, test]
+    needs: [matis, checks, test, browser]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - name: Require all checks to pass

@@ -1,6 +1,6 @@
 # MatatoTesting CLI
 
-Each new HTTP or WebSocket scenario uses its own `suite.json`. The config describes the client steps; an explicit `execute` runs them. Do not generate test code or scripts.
+Save declarative HTTP, WebSocket, or interactive browser scenarios in `suite.json`. Review them with `describe`. Only an explicit `execute` runs them. Do not generate test code or scripts.
 
 ## Set up
 
@@ -99,7 +99,8 @@ Use a saved suite ID or unique scenario ID. A suite ID takes precedence. Verifie
 | --- | --- |
 | [Direct HTTP/WebSocket](http-suites.md) | Uses `base_url` from the config. `--url` overrides it. |
 | Verified HTTP | `--url <base-url>` |
-| Browser | `--url <origin> --fixture <id>` |
+| Verified read-only browser (V4) | `--url <origin> --fixture <id>` |
+| [Interactive browser (V6)](interactive-browser.md) | `--fixture <id>` and an operator fixture policy. Explicit suite or scenario selection only. |
 | [Command](v1-contract.md) | `--profile <id>` |
 
 ```sh
@@ -108,7 +109,7 @@ matato-testing execute '*' --suite-mode sequential
 matato-testing execute '*' --suite-mode parallel
 ```
 
-In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the same options. Replay does not call an agent, edit assertions, or retry. Quote `'*'` in a shell. Wildcard discovers both `.matato-testing/scenarios/` and `.matato-testing/suites/`. It includes direct HTTP suites and skips verified suites that lack binding options. Invalid suites or no eligible suites block.
+In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the same options. Replay does not call an agent, edit assertions, or retry. Quote `'*'` in a shell. Wildcard discovers both `.matato-testing/scenarios/` and `.matato-testing/suites/`. It includes direct HTTP suites, skips verified suites that lack binding options, and excludes interactive browser suites. Invalid suites or no eligible suites block.
 
 `--suite-mode sequential` is the default and runs suites in ID order. Use `--suite-mode parallel` to run up to eight suites at a time in ID-ordered batches. The report stays in ID order. Use parallel mode only when the suites can run concurrently without changing each other's state. This option does not change the order of steps inside each suite. Set [`repeat.mode`](http-suites.md#response-templates-and-repetition) to control requests within a repeated step.
 
@@ -124,6 +125,8 @@ In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the
 | `3` | Invocation or runner error; no test verdict |
 
 ## Optional browser adapter
+
+For declarative CRUD and run-owned fixture lifecycle, use [interactive browser suites (V6)](interactive-browser.md). The following instructions cover the separate read-only V4 format.
 
 1. Build with Rust 1.95+ and prefilled dependencies: `PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 cargo build --locked --offline -p matato-testing --features browser`.
 2. Set `MATATO_BROWSER_DRIVER_DIR` to the absolute path of a trusted Playwright 1.65.1 bundle with `node`, `package/cli.js`, and `package/package.json`. Set `MATATO_BROWSER_CHROMIUM` to the absolute path to Chromium `159.0.8154.6`. Replay does not download either.

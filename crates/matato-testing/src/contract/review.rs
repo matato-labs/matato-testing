@@ -20,6 +20,8 @@ pub(crate) struct Scenario {
 pub(crate) struct Step {
     pub id: String,
     pub description: Option<String>,
+    #[serde(skip)]
+    pub action: Option<String>,
 }
 
 pub(crate) fn read(root: &Path, id: &str) -> Result<Review, &'static str> {
@@ -30,6 +32,9 @@ pub(crate) fn read(root: &Path, id: &str) -> Result<Review, &'static str> {
         .ok_or("unknown suite or scenario ID")?;
     let (bytes, _) = load::manifest(&root, &selected.suite)?;
     let (_, kind, scenarios) = manifest_parts(&bytes, &selected.suite)?;
+    if kind == Kind::InteractiveBrowser {
+        super::interactive::Suite::parse(&bytes, &selected.suite)?;
+    }
     let scenarios = scenarios
         .into_iter()
         .filter(|scenario| {
@@ -50,8 +55,17 @@ pub(crate) fn read(root: &Path, id: &str) -> Result<Review, &'static str> {
 }
 
 fn decode(kind: Kind, value: serde_json::Value) -> Result<Scenario, &'static str> {
-    let mut scenario: Scenario =
-        serde_json::from_value(value).map_err(|_| "invalid scenario description or step")?;
+    let mut scenario: Scenario = serde_json::from_value(value.clone())
+        .map_err(|_| "invalid scenario description or step")?;
+    if kind == Kind::InteractiveBrowser {
+        for (step, source) in scenario
+            .steps
+            .iter_mut()
+            .zip(value["steps"].as_array().into_iter().flatten())
+        {
+            step.action = source["action"].as_str().map(str::to_owned);
+        }
+    }
     validate_id(&scenario.id).map_err(|_| "invalid scenario ID")?;
     for step in scenario.steps.iter().chain(&scenario.cleanup) {
         validate_id(&step.id).map_err(|_| "invalid step ID")?;
@@ -60,6 +74,7 @@ fn decode(kind: Kind, value: serde_json::Value) -> Result<Scenario, &'static str
         scenario.steps.push(Step {
             id: "replay".into(),
             description: None,
+            action: None,
         });
     }
     Ok(scenario)

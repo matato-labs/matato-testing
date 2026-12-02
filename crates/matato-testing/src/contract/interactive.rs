@@ -1,0 +1,164 @@
+//! Direct browser suites declare actions, never a target or executable code.
+use super::{browser::Selector, http::literal_path, validate_id};
+use serde::Deserialize;
+use std::collections::BTreeSet;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Suite {
+    version: u32,
+    #[serde(rename = "kind")]
+    _kind: Kind,
+    pub id: String,
+    pub fixture: String,
+    pub scenarios: Vec<Scenario>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    InteractiveBrowser,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scenario {
+    pub id: String,
+    #[serde(default, rename = "description")]
+    _description: Option<String>,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Step {
+    pub id: String,
+    #[serde(default, rename = "description")]
+    _description: Option<String>,
+    #[serde(default = "default_timeout")]
+    pub timeout_ms: u64,
+    #[serde(flatten)]
+    pub action: Action,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Navigate { path: String },
+    FreshContext { path: String },
+    Reload,
+    Click { selector: Selector },
+    Fill { selector: Selector, value: String },
+    Select { selector: Selector, value: String },
+    Check { selector: Selector },
+    Uncheck { selector: Selector },
+    AssertVisible { selector: Selector },
+    AssertAbsent { selector: Selector },
+    AssertText { selector: Selector, text: String },
+    AssertValue { selector: Selector, value: String },
+    AssertUrl { path: String },
+}
+
+fn default_timeout() -> u64 {
+    super::browser::DEFAULT_TIMEOUT_MS
+}
+
+impl Suite {
+    pub(super) fn parse(bytes: &[u8], id: &str) -> Result<Self, &'static str> {
+        let invalid = "invalid interactive browser manifest";
+        let suite: Self = serde_json::from_slice(bytes).map_err(|_| invalid)?;
+        if suite.version != 6
+            || suite.id != id
+            || !valid_id(id)
+            || !valid_id(&suite.fixture)
+            || !(1..=16).contains(&suite.scenarios.len())
+        {
+            return Err(invalid);
+        }
+        let mut ids = BTreeSet::new();
+        if !suite
+            .scenarios
+            .iter()
+            .all(|s| ids.insert(&s.id) && s.valid())
+        {
+            return Err(invalid);
+        }
+        Ok(suite)
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() <= 64 && id != "runtime" && validate_id(id).is_ok()
+}
+
+impl Scenario {
+    fn valid(&self) -> bool {
+        let mut ids = BTreeSet::new();
+        valid_id(&self.id)
+            && (1..=64).contains(&self.steps.len())
+            && self
+                .steps
+                .first()
+                .is_some_and(|s| matches!(s.action, Action::Navigate { .. }))
+            && self.steps.iter().any(|s| s.action.is_assertion())
+            && self.steps.iter().all(|s| {
+                valid_id(&s.id)
+                    && ids.insert(&s.id)
+                    && (1..=30_000).contains(&s.timeout_ms)
+                    && s.action.valid()
+            })
+    }
+}
+
+impl Action {
+    pub(crate) fn path(&self) -> Option<&str> {
+        match self {
+            Self::Navigate { path } | Self::FreshContext { path } | Self::AssertUrl { path } => {
+                Some(path)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn selector(&self) -> Option<&Selector> {
+        match self {
+            Self::Click { selector }
+            | Self::Fill { selector, .. }
+            | Self::Select { selector, .. }
+            | Self::Check { selector }
+            | Self::Uncheck { selector }
+            | Self::AssertVisible { selector }
+            | Self::AssertAbsent { selector }
+            | Self::AssertText { selector, .. }
+            | Self::AssertValue { selector, .. } => Some(selector),
+            _ => None,
+        }
+    }
+
+    fn is_assertion(&self) -> bool {
+        matches!(
+            self,
+            Self::AssertVisible { .. }
+                | Self::AssertAbsent { .. }
+                | Self::AssertText { .. }
+                | Self::AssertValue { .. }
+                | Self::AssertUrl { .. }
+        )
+    }
+
+    fn valid(&self) -> bool {
+        let literal = |value: &str| value.len() <= 4096 && !value.contains('\0');
+        self.path()
+            .is_none_or(|path| path.len() <= 512 && literal_path(path))
+            && self.selector().is_none_or(|s| match s {
+                Selector::TestId { test_id } => !test_id.is_empty() && literal(test_id),
+                Selector::Role { name, .. } => !name.is_empty() && literal(name),
+            })
+            && match self {
+                Self::Fill { value, .. }
+                | Self::Select { value, .. }
+                | Self::AssertValue { value, .. } => literal(value),
+                Self::AssertText { text, .. } => literal(text),
+                _ => true,
+            }
+    }
+}

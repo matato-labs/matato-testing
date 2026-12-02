@@ -63,7 +63,7 @@ impl RuntimeProfile {
         [start, readiness, stop]
     }
 
-    pub(super) fn resolve(&mut self, inputs: &Inputs<'_>) -> Result<(), String> {
+    pub(crate) fn resolve(&mut self, inputs: &Inputs<'_>) -> Result<(), String> {
         let Self::Managed {
             target,
             start,

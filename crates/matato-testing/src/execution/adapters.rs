@@ -20,6 +20,7 @@ pub(super) fn dispatch(
         Resolved::Command(suite) => &suite.suite.id,
         Resolved::Http(suite, _) => &suite.id,
         Resolved::Browser(suite, _) => &suite.id,
+        Resolved::InteractiveBrowser(suite) => &suite.id,
     });
     let progress = &|result: &SafeScenarioResult| progress(&suite_id, result);
     let (binding, outcome) = match suite {
@@ -34,6 +35,10 @@ pub(super) fn dispatch(
         Resolved::Browser(suite, binding) => (
             BindingLabel::BrowserFixture(SafeLabel::id(binding.fixture())),
             run_browser(&suite, &binding, evidence, progress),
+        ),
+        Resolved::InteractiveBrowser(suite) => (
+            BindingLabel::BrowserFixture(SafeLabel::id(&suite.fixture)),
+            run_interactive(&suite, evidence, progress),
         ),
     };
     let verdict = if outcome.diagnostic.is_some()
@@ -100,6 +105,43 @@ fn run_browser(
 fn run_browser(
     suite: &contract::browser::BrowserSuite,
     _binding: &contract::browser::BrowserBinding,
+    evidence: &mut Evidence,
+    progress: ScenarioProgress<'_>,
+) -> SuiteOutcome {
+    let scenarios = suite
+        .scenarios
+        .iter()
+        .map(|scenario| {
+            for step in &scenario.steps {
+                evidence.record(StepEvidence::not_run(
+                    StepKey::new(&suite.id, &scenario.id, &step.id),
+                    Phase::Replay,
+                ));
+            }
+            let result = not_run(&scenario.id);
+            progress(&result);
+            result
+        })
+        .collect();
+    SuiteOutcome {
+        scenarios,
+        cleanup: Cleanup::NotRequired,
+        diagnostic: Some(Diagnostic::PlatformUnavailable),
+    }
+}
+
+#[cfg(feature = "browser")]
+fn run_interactive(
+    suite: &contract::interactive::Suite,
+    evidence: &mut Evidence,
+    progress: ScenarioProgress<'_>,
+) -> SuiteOutcome {
+    crate::browser_replay::interactive::run(suite, evidence, progress)
+}
+
+#[cfg(not(feature = "browser"))]
+fn run_interactive(
+    suite: &contract::interactive::Suite,
     evidence: &mut Evidence,
     progress: ScenarioProgress<'_>,
 ) -> SuiteOutcome {

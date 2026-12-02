@@ -124,7 +124,7 @@ pub(crate) struct Inputs<'a> {
 }
 
 impl<'a> Inputs<'a> {
-    fn saved(root: &'a Path) -> Self {
+    pub(crate) fn saved(root: &'a Path) -> Self {
         Self { root, staged: None }
     }
 
@@ -164,6 +164,7 @@ pub(crate) enum Kind {
     Command,
     Http,
     Browser,
+    InteractiveBrowser,
 }
 
 #[derive(Default)]
@@ -179,6 +180,7 @@ impl Bindings {
             Kind::Command => self.profile.is_some(),
             Kind::Http => self.url.is_some(),
             Kind::Browser => self.url.is_some() && self.fixture.is_some(),
+            Kind::InteractiveBrowser => self.fixture.is_some(),
         }
     }
 
@@ -187,6 +189,7 @@ impl Bindings {
             Kind::Command => self.url.is_some() || self.fixture.is_some(),
             Kind::Http => self.profile.is_some() || self.fixture.is_some(),
             Kind::Browser => self.profile.is_some(),
+            Kind::InteractiveBrowser => self.profile.is_some() || self.url.is_some(),
         }
     }
 }
@@ -265,6 +268,9 @@ pub(crate) fn saved_identity(root: &Path, id: &str) -> Result<Identity, &'static
         Kind::Http => {
             load_http(&bytes, &h, id)?;
         }
+        Kind::InteractiveBrowser => {
+            super::interactive::Suite::parse(&bytes, id)?;
+        }
         Kind::Browser => {
             super::browser::BrowserSuite::parse(&bytes, id)
                 .map_err(|_| "invalid browser manifest")?;
@@ -305,6 +311,7 @@ pub enum Resolved {
     Command(LoadedSuite),
     Http(super::http::HttpSuite, url::Url),
     Browser(super::browser::BrowserSuite, super::browser::BrowserBinding),
+    InteractiveBrowser(super::interactive::Suite),
 }
 
 fn materialize(
@@ -445,7 +452,19 @@ pub(crate) fn preflight(
         let suite = load_http(&bytes, &h, id)?;
         return super::http::resolve_direct(suite, bindings.url.as_deref());
     }
+    if h.kind == Kind::InteractiveBrowser {
+        let suite = super::interactive::Suite::parse(&bytes, id)?;
+        let fixture = bindings
+            .fixture
+            .as_deref()
+            .ok_or("interactive browser suite requires --fixture")?;
+        if fixture != suite.fixture {
+            return Err("interactive browser fixture does not match manifest");
+        }
+        return Ok(Resolved::InteractiveBrowser(suite));
+    }
     let mut binding = match h.kind {
+        Kind::InteractiveBrowser => unreachable!(),
         Kind::Command => Binding::Command {
             profile: bindings
                 .profile

@@ -2,6 +2,7 @@ pub mod browser;
 mod catalog;
 mod command;
 pub mod http;
+pub mod interactive;
 mod load;
 mod result;
 pub(crate) mod review;
@@ -149,6 +150,7 @@ fn manifest_parts(
     }
     let (kind, scenarios) = match (h.version, h.kind, h.recipe, h.scenarios) {
         (5, Some(Kind::Http), None, Some(s)) => (Kind::Http, s),
+        (6, Some(Kind::InteractiveBrowser), None, Some(s)) => (Kind::InteractiveBrowser, s),
         (4, Some(Kind::Browser), None, Some(s)) => (Kind::Browser, s),
         (4, Some(kind @ (Kind::Command | Kind::Http)), Some(r), None) => {
             if r.id != id || r.version != if kind == Kind::Command { 1 } else { 2 } {

@@ -8,10 +8,13 @@ pub enum Diagnostic {
     UnsupportedCandidate,
     StaleCandidate,
     FixturePolicy,
+    BrowserScopeDenied,
     CandidateAttempted,
     MissingBinding,
     BindingMismatch,
     ExcludedNoBinding,
+    ExplicitSelectionRequired,
+    SequentialRequired,
     NoEligibleSuites,
     UnknownSelector,
     AmbiguousSelector,
@@ -20,6 +23,7 @@ pub enum Diagnostic {
     PreconditionFailed,
     SetupFailed,
     TransportFailed,
+    InteractionFailed,
     SupervisionFailed,
     InvalidRecipeResult,
     AssertionMismatch,
@@ -56,6 +60,10 @@ impl Diagnostic {
             Self::MissingBinding => "required binding missing",
             Self::BindingMismatch => "binding is invalid or does not match",
             Self::ExcludedNoBinding => "excluded: no binding for this format",
+            Self::ExplicitSelectionRequired => {
+                "excluded: interactive browser requires explicit selection"
+            }
+            Self::SequentialRequired => "interactive browser requires sequential mode",
             Self::NoEligibleSuites => "no eligible suites",
             Self::UnknownSelector => "unknown suite or scenario ID",
             Self::AmbiguousSelector => "ambiguous suite or scenario ID",
@@ -66,10 +74,12 @@ impl Diagnostic {
     fn replay_message(self) -> &'static str {
         match self {
             Self::FixtureUnavailable => "fixture unavailable",
+            Self::BrowserScopeDenied => "browser traffic outside operator fixture policy",
             Self::PlatformUnavailable => "platform unavailable",
             Self::PreconditionFailed => "precondition failed",
             Self::SetupFailed => "setup failed",
             Self::TransportFailed => "transport failed",
+            Self::InteractionFailed => "browser interaction failed",
             Self::SupervisionFailed => "process supervision failed",
             Self::InvalidRecipeResult => "invalid recipe result",
             Self::AssertionMismatch => "assertion mismatch",

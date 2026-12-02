@@ -16,8 +16,8 @@ use ureq::Agent;
 use ureq::http::Request;
 use url::Url;
 
-const RESPONSE_LIMIT: u64 = 2 * 1024 * 1024;
-const REQUEST_LIMIT: usize = 64;
+pub(super) const RESPONSE_LIMIT: u64 = 2 * 1024 * 1024;
+pub(super) const REQUEST_LIMIT: usize = 64;
 
 #[derive(Clone)]
 pub(super) struct Gateway {
@@ -100,9 +100,13 @@ fn recorded_response(mut response: ureq::http::Response<ureq::Body>) -> Option<F
     )
 }
 
-fn agent() -> Agent {
+pub(super) fn agent() -> Agent {
+    bounded_agent(IO_BOUND)
+}
+
+pub(super) fn bounded_agent(bound: std::time::Duration) -> Agent {
     Agent::config_builder()
-        .timeout_global(Some(IO_BOUND))
+        .timeout_global(Some(bound))
         .max_redirects(0)
         .http_status_as_error(false)
         .proxy(None)
