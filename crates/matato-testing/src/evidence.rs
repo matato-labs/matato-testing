@@ -109,7 +109,7 @@ impl StepScope {
 }
 
 impl StepKey {
-    pub(crate) fn authentication(suite_id: &str, primitive: &str, primitive_id: &str) -> Self {
+    pub(crate) fn authentication(suite_id: &str, (primitive, primitive_id): (&str, &str)) -> Self {
         Self {
             suite_id: SafeLabel::id(suite_id),
             scope: StepScope::Authentication(SafeLabel::id(primitive)),

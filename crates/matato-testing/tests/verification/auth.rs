@@ -37,6 +37,116 @@ fn send_response(mut stream: TcpStream, status: u16, headers: &str, body: &str) 
     write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}", body.len()).unwrap();
 }
 
+#[test]
+fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
+    let listener = loopback();
+    let project = Project::new(&listener);
+    fs::remove_file(project.path("fixture.json")).unwrap();
+    let suite = json!({"version":5,"kind":"http","id":"publish-and-poll","base_url":project.url,
+    "authentication":[
+        {"primitive":"user","primitive_id":"operator","source":{"type":"endpoint","request":{
+            "method":"POST","path":"/login","status":201,
+            "headers":[["X-Login-Key",{"env":"MATATO_JOB_KEY"}]],
+            "body":{"credentials":[{"env":"MATATO_JOB_PASSWORD"}]}
+        },"token_pointer":"/auth/token"}},
+        {"primitive":"client","primitive_id":"operator","source":{"type":"env","var":"MATATO_JOB_READER"}}
+    ],
+    "scenarios":[{"id":"publish-and-poll","description":"A job returns its original value.","steps":[
+        {"id":"publish","method":"POST","path":"/publish","query":[["tag","one"],["tag","two"]],
+            "auth":{"method":"bearer","primitive":"user","primitive_id":"operator"},"body":{"value":"widget"},
+            "status":202,"capture":{"name":"job","pointer":"/id"}},
+        {"id":"poll","method":"POST","url":format!("{}poll?view=full",project.url),
+            "auth":{"method":"bearer","primitive":"client","primitive_id":"operator"},
+            "body":{"job_id":null},"body_captures":{"/job_id":"job"},"status":200,
+            "expect_body":{"state":"done","result":"widget","updated_at":"{{string}}"},
+            "poll":{"timeout_ms":2000,"interval_ms":25}},
+        {"id":"options","method":"OPTIONS","path":"/jobs/{job}","status":204}
+    ]}]});
+    let manifest = save_scenario(&project, &suite);
+    let review = project.cli(&["describe", "publish-and-poll"]);
+    assert!(review.status.success(), "{review:?}");
+    assert!(String::from_utf8_lossy(&review.stdout).contains("A job returns its original value."));
+    let server = thread::spawn(move || serve_job(&listener));
+    let output = project
+        .cli_command(&["execute", "*", "--verbose"])
+        .env("MATATO_JOB_PASSWORD", "job-password-\"\\&+✓")
+        .env("MATATO_JOB_KEY", "job-login-key")
+        .env("MATATO_JOB_READER", "job-reader-token")
+        .output()
+        .unwrap();
+    let progress = String::from_utf8_lossy(&output.stderr).into_owned();
+    let (path, report) = read_report(output, 0);
+    assert!(report.contains("Scenario publish-and-poll: pass"));
+    assert!(report.contains("Authentication publish-and-poll/user/operator (setup): pass"));
+    let snapshot = fs::read_to_string(path).unwrap();
+    for secret in [
+        "job-password",
+        "job-login-key",
+        "job-writer-token",
+        "job-reader-token",
+    ] {
+        assert!(
+            !report.contains(secret) && !progress.contains(secret) && !snapshot.contains(secret)
+        );
+    }
+    assert_eq!(fs::read_to_string(manifest).unwrap(), suite.to_string());
+    server.join().unwrap();
+}
+
+fn serve_job(listener: &TcpListener) {
+    for (request, expected, status, response) in [
+        (
+            "POST /login",
+            Some(json!({"credentials":["job-password-\"\\&+✓"]})),
+            201,
+            r#"{"auth":{"token":"job-writer-token"}}"#,
+        ),
+        (
+            "POST /publish?tag=one&tag=two",
+            Some(json!({"value":"widget"})),
+            202,
+            r#"{"id":42}"#,
+        ),
+        (
+            "POST /poll?view=full",
+            Some(json!({"job_id":42})),
+            200,
+            r#"{"state":"pending"}"#,
+        ),
+        (
+            "POST /poll?view=full",
+            Some(json!({"job_id":42})),
+            200,
+            r#"{"state":"done","result":"widget","updated_at":"2026-03-19T10:15:00Z"}"#,
+        ),
+        ("OPTIONS /jobs/42", None, 204, ""),
+    ] {
+        let mut stream = accept(listener, request);
+        let (headers, body) = read_request(&mut stream, request);
+        if let Some(expected) = expected {
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+            assert_eq!(headers["content-type"], "application/json");
+        } else {
+            assert!(body.is_empty());
+        }
+        let authorization = headers.get("authorization").map(String::as_str);
+        match request {
+            "POST /login" => {
+                assert_eq!(authorization, None);
+                assert_eq!(headers["x-login-key"], "job-login-key");
+            }
+            "POST /publish?tag=one&tag=two" => {
+                assert_eq!(authorization, Some("Bearer job-writer-token"))
+            }
+            "POST /poll?view=full" => {
+                assert_eq!(authorization, Some("Bearer job-reader-token"))
+            }
+            _ => assert_eq!(authorization, None),
+        }
+        send_response(stream, status, "", response);
+    }
+}
+
 fn oauth_exchange(listener: TcpListener) {
     let mut stream = accept(&listener, "POST /token");
     let (headers, body) = read_request(&mut stream, "POST /token");

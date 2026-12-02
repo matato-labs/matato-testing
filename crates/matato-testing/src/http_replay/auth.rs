@@ -60,8 +60,7 @@ impl<'a> Context<'a> {
                 Err(error) => {
                     record(
                         evidence,
-                        &suite.id,
-                        identity.key(),
+                        StepKey::authentication(&suite.id, identity.key()),
                         started.elapsed(),
                         Err(error),
                         None,
@@ -80,8 +79,7 @@ impl<'a> Context<'a> {
             };
             record(
                 evidence,
-                &suite.id,
-                key,
+                StepKey::authentication(&suite.id, key),
                 preparation_time + started.elapsed(),
                 result.as_ref().map(|_| ()).map_err(|error| *error),
                 http_status,
@@ -109,8 +107,7 @@ impl<'a> Context<'a> {
             if let Err(error) = destination {
                 record(
                     evidence,
-                    &suite.id,
-                    reference.key(),
+                    StepKey::authentication(&suite.id, reference.key()),
                     started.elapsed(),
                     Err(error),
                     None,
@@ -170,14 +167,13 @@ fn allowed_transport(url: &Url) -> bool {
 
 fn record(
     evidence: &mut Evidence,
-    suite: &str,
-    (primitive, id): IdentityKey<'_>,
+    key: StepKey,
     elapsed: Duration,
     result: Result<(), Diagnostic>,
     http_status: Option<u16>,
 ) {
     evidence.record(StepEvidence {
-        key: StepKey::authentication(suite, primitive, id),
+        key,
         phase: Phase::Setup,
         elapsed: Some(elapsed),
         status: if result.is_ok() {

@@ -25,25 +25,13 @@ fn render(
     links: bool,
     step_id_only: bool,
 ) -> String {
-    let label = |value| display_label(value, markdown);
     let key = &step.key;
     let phase = match step.phase {
         Phase::Setup => "setup",
         Phase::Replay => "replay",
         Phase::Cleanup => "cleanup",
     };
-    let mut step_id = label(&key.step_id);
-    if let Some(iteration) = key.iteration {
-        let _ = write!(step_id, " [iteration {iteration}]");
-    }
-    let suite_id = label(&key.suite_id);
-    let name = match &key.scope {
-        StepScope::Scenario(_) if step_id_only => format!("Step {step_id}"),
-        StepScope::Scenario(id) => format!("Step {suite_id}/{}/{step_id}", label(id)),
-        StepScope::Authentication(primitive) => {
-            format!("Authentication {suite_id}/{}/{step_id}", label(primitive))
-        }
-    };
+    let name = step_name(key, markdown, step_id_only);
     let mut line = format!("{name} ({phase}): {}", status(step.status));
     if let Some(time) = step.elapsed {
         let _ = write!(line, "; {}", elapsed(Some(time)));
@@ -75,6 +63,22 @@ fn render(
         }
     }
     line
+}
+
+fn step_name(key: &StepKey, markdown: bool, step_id_only: bool) -> String {
+    let label = |value| display_label(value, markdown);
+    let mut step_id = label(&key.step_id);
+    if let Some(iteration) = key.iteration {
+        let _ = write!(step_id, " [iteration {iteration}]");
+    }
+    let suite_id = label(&key.suite_id);
+    match &key.scope {
+        StepScope::Scenario(_) if step_id_only => format!("Step {step_id}"),
+        StepScope::Scenario(id) => format!("Step {suite_id}/{}/{step_id}", label(id)),
+        StepScope::Authentication(primitive) => {
+            format!("Authentication {suite_id}/{}/{step_id}", label(primitive))
+        }
+    }
 }
 
 fn command_line(line: &mut String, cmd: &CommandEvidence) {
