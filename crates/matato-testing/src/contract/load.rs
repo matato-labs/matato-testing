@@ -298,7 +298,8 @@ fn load_http(bytes: &[u8], h: &Identity, id: &str) -> Result<super::http::HttpSu
     } else {
         recipe(bytes, Kind::Http, id)?
     };
-    super::http::validate_suite(suite, id, !h.direct_http).map_err(|_| invalid)
+    super::http::validate_suite(&suite, id, !h.direct_http).map_err(|_| invalid)?;
+    Ok(suite)
 }
 
 pub enum Resolved {

@@ -34,7 +34,30 @@ pub fn run_with_evidence(
     scenario_id: Option<&str>,
     evidence: &mut Evidence,
 ) -> SuiteOutcome {
+    // Unlike the CLI adapter, library callers can pass a suite directly from serde.
+    if suite.has_authentication_config()
+        && http::validate_suite(suite, &suite.id, !suite.is_direct()).is_err()
+    {
+        return blocked_setup(
+            &suite.id,
+            &selected_scenarios(suite, scenario_id),
+            Diagnostic::InvalidManifest,
+            evidence,
+            &|_| {},
+        );
+    }
     run_observed(suite, target, scenario_id, evidence, &|_| {})
+}
+
+fn selected_scenarios<'a>(
+    suite: &'a HttpSuite,
+    scenario_id: Option<&str>,
+) -> Vec<&'a HttpScenario> {
+    suite
+        .scenarios
+        .iter()
+        .filter(|scenario| scenario_id.is_none_or(|id| id == scenario.id))
+        .collect()
 }
 
 pub(crate) fn run_observed(
@@ -44,11 +67,7 @@ pub(crate) fn run_observed(
     evidence: &mut Evidence,
     progress: ScenarioProgress<'_>,
 ) -> SuiteOutcome {
-    let selected: Vec<_> = suite
-        .scenarios
-        .iter()
-        .filter(|scenario| scenario_id.is_none_or(|id| id == scenario.id))
-        .collect();
+    let selected = selected_scenarios(suite, scenario_id);
     let auth =
         match auth::Context::prepare(suite, target, &selected, scenario_id.is_some(), evidence) {
             Ok(auth) => auth,
@@ -305,7 +324,7 @@ fn replay_step<'a>(
     let mut observation = Observation::default();
     let result = execute(step, auth, captured, &mut observation);
     if let Some(capture) = &step.capture
-        && !step.direct
+        && !auth.direct
         && observation.attempted
         && !captured.contains_key(&capture.name)
     {
@@ -540,7 +559,7 @@ fn execute_inner(
     if truncated {
         return Err(Issue::transport());
     }
-    assert_body(step, &body, &mut observation.capture)
+    assert_body(step, auth.direct, &body, &mut observation.capture)
 }
 
 fn request(step: &Step, url: &Url, captures: &Captures) -> Result<Request<Vec<u8>>, Issue> {
@@ -578,7 +597,12 @@ fn request_body(step: &Step, captures: &Captures) -> Result<Vec<u8>, Issue> {
     serde_json::to_vec(&body).map_err(|_| Issue::transport())
 }
 
-fn assert_body(step: &Step, body: &[u8], capture_value: &mut Option<Value>) -> Result<(), Issue> {
+fn assert_body(
+    step: &Step,
+    direct: bool,
+    body: &[u8],
+    capture_value: &mut Option<Value>,
+) -> Result<(), Issue> {
     if let Some(expected) = &step.text {
         return if body == expected.as_bytes() {
             Ok(())
@@ -599,7 +623,7 @@ fn assert_body(step: &Step, body: &[u8], capture_value: &mut Option<Value>) -> R
     if let Some(capture) = &step.capture {
         let value = json
             .pointer(&capture.pointer)
-            .filter(|value| step.direct || capture_segment(value).is_some())
+            .filter(|value| direct || capture_segment(value).is_some())
             .ok_or_else(Issue::transport)?;
         *capture_value = Some(value.clone());
     }

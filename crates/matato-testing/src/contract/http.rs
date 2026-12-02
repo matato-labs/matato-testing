@@ -86,8 +86,6 @@ pub struct Step {
     pub body_captures: BTreeMap<String, String>,
     pub poll: Option<Poll>,
     pub(crate) repeat: Option<Repeat>,
-    #[serde(skip)]
-    pub(crate) direct: bool,
     pub status: u16,
     pub text: Option<String>,
     #[serde(default, deserialize_with = "json_body")]
@@ -156,11 +154,7 @@ pub(super) fn resolve_direct(
     Ok(super::Resolved::Http(suite, url))
 }
 
-pub(super) fn validate_suite(
-    mut suite: HttpSuite,
-    id: &str,
-    verified: bool,
-) -> Result<HttpSuite, String> {
+pub(crate) fn validate_suite(suite: &HttpSuite, id: &str, verified: bool) -> Result<(), String> {
     let direct = !verified;
     if suite.id != id || suite.scenarios.is_empty() {
         return Err("HTTP suite must have a matching ID and at least one scenario".into());
@@ -185,7 +179,7 @@ pub(super) fn validate_suite(
         }
     }
     let mut ids = BTreeSet::new();
-    for scenario in &mut suite.scenarios {
+    for scenario in &suite.scenarios {
         scenario
             .validate(direct)
             .map_err(|e| format!("scenario {}: {e}", scenario.id))?;
@@ -194,7 +188,7 @@ pub(super) fn validate_suite(
             return Err("unknown authentication identity".into());
         }
     }
-    Ok(suite)
+    Ok(())
 }
 
 impl HttpSuite {
@@ -202,8 +196,16 @@ impl HttpSuite {
         self.authentication.as_deref().unwrap_or_default()
     }
 
-    pub(crate) fn supports_authentication(&self) -> bool {
+    pub(crate) fn is_direct(&self) -> bool {
         self.version == 5 && self.kind.as_deref() == Some("http")
+    }
+
+    pub(crate) fn has_authentication_config(&self) -> bool {
+        self.authentication.is_some()
+            || self
+                .scenarios
+                .iter()
+                .any(|scenario| scenario.auth_keys().next().is_some())
     }
 
     pub(crate) fn retain_scenario(&mut self, id: &str) -> bool {
@@ -233,16 +235,16 @@ impl HttpScenario {
         self.auth_steps().map(|(_, reference)| reference.key())
     }
 
-    fn validate(&mut self, direct: bool) -> Result<(), String> {
+    fn validate(&self, direct: bool) -> Result<(), String> {
         if self.steps.is_empty() {
             return Err("scenario must contain at least one step".into());
         }
         let mut ids = BTreeSet::new();
         let mut captures = BTreeSet::new();
         let mut sockets = BTreeSet::new();
-        for step in &mut self.steps {
+        for step in &self.steps {
             match step {
-                ScenarioStep::Http(step) => step.validate_mode(direct, &captures),
+                ScenarioStep::Http(step) => step.validate(direct, &captures),
                 ScenarioStep::Socket(step) if direct => step.validate(&mut sockets, &captures),
                 ScenarioStep::Socket(_) => Err("WebSocket steps require a direct suite".into()),
             }
@@ -252,15 +254,15 @@ impl HttpScenario {
                 unique(&mut captures, &capture.name)?;
             }
         }
-        let Some(cleanup) = &mut self.cleanup else {
+        let Some(cleanup) = &self.cleanup else {
             return Ok(());
         };
         unique(&mut ids, &cleanup.id)?;
-        cleanup.validate_mode(direct, &captures)?;
+        cleanup.validate(direct, &captures)?;
         if let Some(capture) = &cleanup.capture {
             unique(&mut captures, &capture.name)?;
         }
-        cleanup.validate_cleanup()
+        cleanup.validate_cleanup(direct)
     }
 }
 
@@ -269,13 +271,8 @@ impl Step {
         segments(&self.path)
     }
 
-    fn validate_mode(&mut self, direct: bool, captures: &BTreeSet<&str>) -> Result<(), String> {
-        self.direct = direct;
-        self.validate(captures)
-    }
-
-    fn validate_cleanup(&self) -> Result<(), String> {
-        let invalid = if self.direct {
+    fn validate_cleanup(&self, direct: bool) -> Result<(), String> {
+        let invalid = if direct {
             self.poll.is_some() || self.repeat.is_some()
         } else {
             self.method != Method::DELETE || !self.segments().any(|part| variable(part).is_some())
@@ -286,9 +283,9 @@ impl Step {
         Ok(())
     }
 
-    fn validate(&self, captures: &BTreeSet<&str>) -> Result<(), String> {
-        self.validate_target(captures)?;
-        if self.direct {
+    fn validate(&self, direct: bool, captures: &BTreeSet<&str>) -> Result<(), String> {
+        self.validate_target(direct, captures)?;
+        if direct {
             self.validate_options(captures)?;
         } else if !self.verified_options() {
             return Err("HTTP option is not allowed in a verified recipe".into());
@@ -296,8 +293,7 @@ impl Step {
         if !(200..=599).contains(&self.status) || !(1..=MAX_TIMEOUT_MS).contains(&self.timeout_ms) {
             return Err("invalid HTTP status or timeout_ms".into());
         }
-        if !self.direct && self.precondition && (self.method != Method::GET || self.body.is_some())
-        {
+        if !direct && self.precondition && (self.method != Method::GET || self.body.is_some()) {
             return Err("preconditions must use GET without a body".into());
         }
         if self.text.is_some()
@@ -308,7 +304,7 @@ impl Step {
         if !self
             .capture
             .as_ref()
-            .is_none_or(|capture| self.valid_capture(capture))
+            .is_none_or(|capture| self.valid_capture(direct, capture))
         {
             return Err("captures require a JSON Pointer and a successful POST".into());
         }
@@ -318,9 +314,9 @@ impl Step {
         Ok(())
     }
 
-    fn validate_target(&self, captures: &BTreeSet<&str>) -> Result<(), String> {
+    fn validate_target(&self, direct: bool, captures: &BTreeSet<&str>) -> Result<(), String> {
         if let Some(url) = &self.url {
-            if !self.direct || !self.path.is_empty() {
+            if !direct || !self.path.is_empty() {
                 return Err("absolute url requires a direct suite and no path".into());
             }
             let url = Url::parse(url).map_err(|_| "invalid request URL")?;
@@ -333,14 +329,14 @@ impl Step {
         }
         if !self.path.starts_with('/')
             || self.path.contains(['?', '#', '\\', '\r', '\n'])
-            || (!self.direct && self.path.contains("//"))
+            || (!direct && self.path.contains("//"))
         {
             return Err("invalid HTTP path".into());
         }
         for segment in self.segments() {
             match variable(segment) {
                 Some(name) if captures.contains(name) => (),
-                None if self.direct || path_segment(segment) => (),
+                None if direct || path_segment(segment) => (),
                 _ => return Err("path contains an invalid segment or unknown capture".into()),
             }
         }
@@ -416,8 +412,8 @@ impl Step {
             && self.expect_body.is_none()
     }
 
-    fn valid_capture(&self, capture: &Capture) -> bool {
-        (self.direct || self.method == Method::POST)
+    fn valid_capture(&self, direct: bool, capture: &Capture) -> bool {
+        (direct || self.method == Method::POST)
             && (200..300).contains(&self.status)
             && pointer(&capture.pointer)
     }

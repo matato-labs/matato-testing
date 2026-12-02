@@ -221,6 +221,56 @@ fn read_fixture_request(socket: &mut std::net::TcpStream, expected: &str) {
 }
 
 #[test]
+fn direct_http_library_replays_the_selected_bearer_scenario_with_a_json_capture() {
+    let (target, server) = http_fixture(&[
+        (
+            "POST /fixture-base/login HTTP/1.1",
+            "200 OK",
+            r#"{"token":"operator-token"}"#,
+        ),
+        (
+            "GET /fixture-base/cart HTTP/1.1",
+            "200 OK",
+            r#"{"cart":{"id":7}}"#,
+        ),
+        ("POST /fixture-base/checkout HTTP/1.1", "201 Created", ""),
+    ]);
+    let mut manifest = json!({
+        "version":5, "kind":"http", "id":"checkout", "base_url":target.as_str(),
+        "authentication":[
+            {"primitive":"user","primitive_id":"operator","source":{"type":"endpoint",
+                "request":{"method":"POST","path":"/login","status":200},"token_pointer":"/token"}},
+            {"primitive":"user","primitive_id":"reviewer","source":{"type":"endpoint",
+                "request":{"method":"POST","path":"/reviewer-login","status":200},"token_pointer":"/token"}}
+        ],
+        "scenarios":[
+            {"id":"review","steps":[{"id":"review","method":"GET","path":"/review","status":200,
+                "auth":{"method":"bearer","primitive":"user","primitive_id":"reviewer"}}]},
+            {"id":"purchase","steps":[
+                {"id":"read","method":"GET","path":"/cart","status":200,
+                    "auth":{"method":"bearer","primitive":"user","primitive_id":"operator"},
+                    "capture":{"name":"cart","pointer":"/cart"}},
+                {"id":"checkout","method":"POST","path":"/checkout","status":201,
+                    "body":{"cart":null},"body_captures":{"/cart":"cart"}}
+            ]}
+        ]
+    });
+    let root = tempfile::tempdir().unwrap();
+    let mut evidence = Evidence::open(root.path(), ID).unwrap();
+    let suite = serde_json::from_value(manifest.clone()).unwrap();
+    let outcome = http_replay::run_with_evidence(&suite, &target, Some("purchase"), &mut evidence);
+    assert_eq!(outcome.scenarios.len(), 1);
+    assert_eq!(outcome.scenarios[0].status, StepStatus::Pass);
+    server.join().unwrap();
+
+    manifest["scenarios"][0]["steps"][0]["status"] = json!(100);
+    let suite = serde_json::from_value(manifest).unwrap();
+    let outcome = http_replay::run_with_evidence(&suite, &target, Some("purchase"), &mut evidence);
+    assert_eq!(outcome.diagnostic, Some(Diagnostic::InvalidManifest));
+    assert_eq!(outcome.scenarios[0].status, StepStatus::NotRun);
+}
+
+#[test]
 fn http_missing_created_id_blocks_cleanup_without_guessing_a_target() {
     let (target, server) = http_fixture(&[(
         "POST /fixture-base/cart HTTP/1.1",

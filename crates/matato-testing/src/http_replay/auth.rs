@@ -20,6 +20,7 @@ use url::{Host, Url, form_urlencoded};
 
 pub(super) struct Context<'a> {
     pub target: &'a Url,
+    pub direct: bool,
     tokens: BTreeMap<IdentityKey<'a>, HeaderValue>,
 }
 
@@ -36,15 +37,9 @@ impl<'a> Context<'a> {
             .iter()
             .flat_map(|scenario| scenario.auth_keys())
             .collect();
-        if (!declared.is_empty() || !required.is_empty()) && !suite.supports_authentication() {
-            return Err(Diagnostic::InvalidManifest);
-        }
-        let available: BTreeSet<_> = declared.iter().map(|identity| identity.key()).collect();
-        if !required.is_subset(&available) {
-            return Err(Diagnostic::InvalidManifest);
-        }
         let mut context = Self {
             target,
+            direct: suite.is_direct(),
             tokens: BTreeMap::new(),
         };
         context.check_destinations(suite, scenarios, evidence)?;
