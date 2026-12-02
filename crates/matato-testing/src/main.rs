@@ -54,12 +54,14 @@ fn execute(args: ExecuteArgs<'_>) -> Result<u8, &'static str> {
         },
     };
     let first = AtomicBool::new(true);
-    let output = execution::run_with_progress(request, args.verbose, args.mode, |scenario| {
-        let mut stderr = io::stderr().lock();
-        let row = report::terminal_progress(scenario, first.swap(false, Ordering::Relaxed));
-        let _ = stderr.write_all(row.as_bytes());
-        let _ = stderr.flush();
-    })?;
+    let output =
+        execution::run_with_progress(request, args.verbose, args.mode, |suite, scenario| {
+            let mut stderr = io::stderr().lock();
+            let row =
+                report::terminal_progress(suite, scenario, first.swap(false, Ordering::Relaxed));
+            let _ = stderr.write_all(row.as_bytes());
+            let _ = stderr.flush();
+        })?;
     if !first.load(Ordering::Relaxed) {
         let _ = writeln!(io::stderr());
     }

@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+type SuiteProgress<'a> = &'a (dyn Fn(&SafeLabel, &SafeScenarioResult) + Sync);
+
 pub struct ExecuteRequest {
     pub root: PathBuf,
     pub selector: Selector,
@@ -64,7 +66,7 @@ impl Execution {
     fn execute_parallel(
         &self,
         evidence: &mut Evidence,
-        progress: ScenarioProgress<'_>,
+        progress: SuiteProgress<'_>,
     ) -> Result<Schedule<'_, (BindingLabel, SuiteOutcome)>, &'static str> {
         const SUITE_WORKERS: usize = 8;
         self.schedule(|selection, wildcard| {
@@ -269,16 +271,16 @@ pub fn run_with_mode(
     verbose: bool,
     mode: RunMode,
 ) -> Result<Output, &'static str> {
-    run_with_progress(request, verbose, mode, |_| {})
+    run_with_progress(request, verbose, mode, |_, _| {})
 }
 
-/// Report each scenario result as soon as the adapter has it. Parallel workers
+/// Report each scenario result with its suite ID as soon as the adapter has it. Parallel workers
 /// may call `progress` concurrently; the final report stays in selection order.
 pub fn run_with_progress(
     request: ExecuteRequest,
     verbose: bool,
     mode: RunMode,
-    progress: impl Fn(&SafeScenarioResult) + Sync,
+    progress: impl Fn(&SafeLabel, &SafeScenarioResult) + Sync,
 ) -> Result<Output, &'static str> {
     let execution = Execution::open(request)?;
     run_report(
@@ -336,7 +338,7 @@ pub(crate) fn run_candidate(
             scenario: None,
         };
         let start = Instant::now();
-        let observed = dispatch(suite, run_id, evidence, &|_| {});
+        let observed = dispatch(suite, run_id, evidence, &|_, _| {});
         let mut row = suite_row(Row {
             selection: &selection,
             disposition: Disposition::Observed(observed),
@@ -506,8 +508,14 @@ fn dispatch(
     suite: Resolved,
     run_id: &str,
     evidence: &mut Evidence,
-    progress: ScenarioProgress<'_>,
+    progress: SuiteProgress<'_>,
 ) -> Observed<(BindingLabel, SuiteOutcome)> {
+    let suite_id = SafeLabel::id(match &suite {
+        Resolved::Command(suite) => &suite.suite.id,
+        Resolved::Http(suite, _) => &suite.id,
+        Resolved::Browser(suite, _) => &suite.id,
+    });
+    let progress = &|result: &SafeScenarioResult| progress(&suite_id, result);
     let (binding, outcome) = match suite {
         Resolved::Command(suite) => (
             BindingLabel::Profile(SafeLabel::id(&suite.profile_id)),

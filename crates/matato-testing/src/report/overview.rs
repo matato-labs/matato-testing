@@ -1,6 +1,6 @@
 use super::{Output, RunSummary, SuiteRow, display_label, first_error, status};
 use crate::{
-    evidence::{Evidence, SafeScenarioResult, StepStatus},
+    evidence::{Evidence, SafeLabel, SafeScenarioResult, StepStatus},
     terminal,
 };
 use comfy_table::{CellAlignment, Table};
@@ -37,15 +37,20 @@ pub fn terminal_overview(run: &RunSummary, evidence: Option<&Evidence>) -> Strin
 }
 
 /// Format a single live row without waiting to measure the remaining rows.
-pub fn terminal_progress(scenario: &SafeScenarioResult, first: bool) -> String {
+pub fn terminal_progress(suite: &SafeLabel, scenario: &SafeScenarioResult, first: bool) -> String {
     let mut text = String::new();
     if first {
-        let _ = writeln!(text, "{:<38} {:<8} {:>10}", "Scenario", "Result", "Time");
-        let _ = writeln!(text, "{:-<38} {:-<8} {:-<10}", "", "", "");
+        let _ = writeln!(
+            text,
+            "{:<24} {:<38} {:<8} {:>10}",
+            "Suite", "Scenario", "Result", "Time"
+        );
+        let _ = writeln!(text, "{:-<24} {:-<38} {:-<8} {:-<10}", "", "", "", "");
     }
     let _ = writeln!(
         text,
-        "{:<38} {:<8} {:>10}",
+        "{:<24} {:<38} {:<8} {:>10}",
+        suite.as_str(),
         scenario.id.as_str(),
         outcome(scenario.status),
         time(scenario.elapsed),
