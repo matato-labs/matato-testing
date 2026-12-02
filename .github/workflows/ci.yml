@@ -107,7 +107,7 @@ jobs:
           cargo test --features browser --locked --offline --test verification browser_staged_and_saved_replay_use_operator_scope_and_application_state_evidence -- --ignored
 
   ci:
-    if: always()
+    if: ${{ !cancelled() }}
     needs: [matis, checks, test, browser]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
