@@ -4,8 +4,8 @@ Each new HTTP or WebSocket scenario uses its own `suite.json`. The config descri
 
 ## Set up
 
-1. On Linux, build from the MatatoTesting checkout with Rust 1.89+ and a trusted, prefilled Cargo cache: `cargo build --locked --offline -p matato-testing`.
-2. Add the absolute `target/debug/` directory to `PATH`. Run from the current project's Git worktree root, which must have a commit.
+1. On Linux or macOS, install from the MatatoTesting checkout with Rust 1.89+: `cargo install --path crates/matato-testing --locked`.
+2. Make sure the Cargo binary directory is on `PATH`. Run from the project directory containing `.matato-testing/`. Git and commits are optional. The project can be a subdirectory of a repository.
 3. To use Pi, trust and load the package with `pi -e /absolute/path/to/matato-testing`. Ignore `.matato-testing/results/` in the project.
 
 ## Write an HTTP suite
@@ -114,7 +114,7 @@ In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the
 
 ### Reports
 
-`execute` prints the suite ID, scenario ID, result, and elapsed time to stderr as each scenario finishes. In parallel mode, rows appear in completion order. The final summary on stdout still shows the scenario table in report order and the first issue, if any. Add `--verbose` to `execute` for the step trace. Each run replaces `.matato-testing/results/latest.json` with a redacted snapshot of its verdict, scenarios, and Git provenance. A partial run replaces the previous snapshot, too. The snapshot does not contain step traces, screenshots, baselines, or regression history. If saving fails, use the terminal result, not an earlier snapshot. Rust library verification still writes a separate Markdown report.
+`execute` prints the suite ID, scenario ID, result, and elapsed time to stderr as each scenario finishes. In parallel mode, rows appear in completion order. The final summary on stdout still shows the scenario table in report order and the first issue, if any. Add `--verbose` to `execute` for the step trace. Each run replaces `.matato-testing/results/latest.json` with a redacted snapshot of its verdict, scenarios, and optional Git provenance. Missing Git metadata does not block execution or change its exit code; unavailable revisions are `null`. A partial run replaces the previous snapshot, too. The snapshot does not contain step traces, screenshots, baselines, or regression history. If saving fails, use the terminal result, not an earlier snapshot. HTTP replay and JSON result saving work on Linux and macOS. Rust library verification still writes a separate Markdown report.
 
 | Exit | Result |
 | --- | --- |

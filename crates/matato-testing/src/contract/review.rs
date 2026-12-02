@@ -1,4 +1,4 @@
-use super::{Kind, Selector, git_root, load, lookup, manifest_parts, validate_id};
+use super::{Kind, Selector, load, lookup, manifest_parts, project_root, validate_id};
 use serde::Deserialize;
 use std::path::Path;
 
@@ -24,7 +24,7 @@ pub(crate) struct Step {
 
 pub(crate) fn read(root: &Path, id: &str) -> Result<Review, &'static str> {
     validate_id(id).map_err(|_| "expected a suite or scenario ID")?;
-    let root = git_root(root)?;
+    let root = project_root(root)?;
     let selected = lookup(&root, &Selector::Id(id.into()))?
         .pop()
         .ok_or("unknown suite or scenario ID")?;

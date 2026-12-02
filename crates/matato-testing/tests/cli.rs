@@ -1,14 +1,15 @@
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
+    os::unix::fs::{PermissionsExt, symlink},
     path::Path,
     process::{Child, Command, Output, Stdio},
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const SUITE: &str = ".matato-testing/suites/order-flow/suite.json";
@@ -34,8 +35,16 @@ fn latest_report(summary: &str, results: &Path) -> serde_json::Value {
         .find_map(|line| line.strip_prefix("Report: "))
         .unwrap();
     let path = serde_json::from_str::<std::path::PathBuf>(path).unwrap();
-    assert_eq!(path, results.join("latest.json"));
+    assert_eq!(path, results.canonicalize().unwrap().join("latest.json"));
     assert_eq!(fs::read_dir(results).unwrap().count(), 1);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(results).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
@@ -179,7 +188,19 @@ fn save_progress_suite(project: &Path, id: &str, http: &TcpListener, scenarios: 
 }
 
 fn receive_request(http: &TcpListener, path: &str) -> TcpStream {
-    let (stream, _) = http.accept().unwrap();
+    http.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let stream = loop {
+        match http.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "no request received for {path}");
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("cannot receive request for {path}: {error}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
@@ -200,6 +221,184 @@ fn respond(mut stream: TcpStream, status: &str) {
         "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     )
     .unwrap();
+}
+
+fn replay_saved_suite(case: &str, status: &'static str, code: i32) {
+    let directory = tempfile::tempdir().unwrap();
+    let project = if case == "nested" {
+        directory.path().join("nested")
+    } else {
+        directory.path().to_owned()
+    };
+    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+    save_progress_suite(&project, "health-check", &http, &[("health.ok", "/health")]);
+    fs::write(
+        directory.path().join(".gitignore"),
+        "**/.matato-testing/results/\n",
+    )
+    .unwrap();
+    if case == "unborn" {
+        success(
+            Command::new("git")
+                .current_dir(&project)
+                .args(["init", "-q"]),
+        );
+    } else if case != "plain" {
+        commit_manifests(directory.path());
+    }
+    let git_path = tempfile::tempdir().unwrap();
+    if case == "broken" {
+        let git = git_path.path().join("git");
+        fs::write(&git, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(git, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let cli = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_matato-testing"));
+        command.current_dir(&project).args(args);
+        if matches!(case, "missing" | "broken") {
+            command.env("PATH", git_path.path());
+        }
+        command.output().unwrap()
+    };
+    let results = project.join(".matato-testing/results");
+    let description = cli(&["describe", "health.ok"]);
+    assert!(description.status.success(), "{case}: {description:?}");
+    assert!(String::from_utf8_lossy(&description.stdout).contains("Check the endpoint."));
+    assert!(!results.exists(), "describe created results for {case}");
+    let revision = matches!(case, "committed" | "nested" | "disappears").then(|| {
+        let output = success(
+            Command::new("git")
+                .current_dir(&project)
+                .args(["rev-parse", "HEAD"]),
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    });
+    let git_to_hide = (case == "disappears").then(|| project.join(".git"));
+    let server = thread::spawn(move || {
+        let stream = receive_request(&http, "/health");
+        if let Some(git) = git_to_hide {
+            fs::rename(&git, git.with_file_name("git-unavailable")).unwrap();
+        }
+        respond(stream, status);
+    });
+    let output = cli(&["execute", "health-check"]);
+    server.join().unwrap();
+    assert_eq!(output.status.code(), Some(code), "{case}: {output:?}");
+    let report = latest_report(std::str::from_utf8(&output.stdout).unwrap(), &results);
+    let verdict = if code == 0 { "pass" } else { "fail" };
+    assert_eq!(report["status"], verdict, "{case}");
+    assert_eq!(
+        report["suites"][0]["scenarios"][0]["status"], verdict,
+        "{case}"
+    );
+    assert!(report["runner_error"].is_null(), "{case}: {report}");
+    for key in ["start_revision", "end_revision"] {
+        if let Some(revision) = revision
+            .as_ref()
+            .filter(|_| case != "disappears" || key == "start_revision")
+        {
+            assert_eq!(report[key]["commit"], *revision);
+            assert!(report[key]["branch"].is_string(), "{case}: {report}");
+            assert_eq!(report[key]["clean"], true, "{case}: {report}");
+        } else {
+            assert!(report[key].is_null(), "{case}: {report}");
+        }
+    }
+    if case == "nested" {
+        assert!(!directory.path().join(".matato-testing/results").exists());
+    }
+}
+
+#[test]
+fn saved_suites_work_in_plain_folders() {
+    replay_saved_suite("plain", "200 OK", 0);
+}
+
+#[test]
+fn saved_suites_work_in_unborn_repositories() {
+    replay_saved_suite("unborn", "200 OK", 0);
+}
+
+#[test]
+fn saved_suites_work_in_nested_projects() {
+    replay_saved_suite("nested", "200 OK", 0);
+}
+
+#[test]
+fn saved_suites_work_without_git_installed() {
+    replay_saved_suite("missing", "200 OK", 0);
+}
+
+#[test]
+fn saved_suites_work_when_git_fails() {
+    replay_saved_suite("broken", "200 OK", 0);
+}
+
+#[test]
+fn saved_suites_keep_assertion_failures_without_git() {
+    replay_saved_suite("plain", "500 Internal Server Error", 1);
+}
+
+#[test]
+fn saved_suites_keep_git_provenance_when_available() {
+    replay_saved_suite("committed", "200 OK", 0);
+}
+
+#[test]
+fn saved_suites_keep_results_when_git_disappears_during_replay() {
+    replay_saved_suite("disappears", "200 OK", 0);
+    replay_saved_suite("disappears", "500 Internal Server Error", 1);
+}
+
+#[test]
+fn latest_snapshot_keeps_writes_inside_the_project() {
+    for linked_directory in [true, false] {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let marker = outside.path().join("marker");
+        fs::write(&marker, b"untouched").unwrap();
+        let http = TcpListener::bind("127.0.0.1:0").unwrap();
+        save_progress_suite(
+            project.path(),
+            "health-check",
+            &http,
+            &[("health.ok", "/health")],
+        );
+        let results = project.path().join(".matato-testing/results");
+        if linked_directory {
+            symlink(outside.path(), &results).unwrap();
+        } else {
+            fs::create_dir(&results).unwrap();
+            fs::set_permissions(&results, fs::Permissions::from_mode(0o700)).unwrap();
+            symlink(&marker, results.join("latest.json")).unwrap();
+        }
+        let server = thread::spawn(move || respond(receive_request(&http, "/health"), "200 OK"));
+        let output = Command::new(env!("CARGO_BIN_EXE_matato-testing"))
+            .current_dir(project.path())
+            .args(["execute", "health-check"])
+            .output()
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(if linked_directory { 3 } else { 0 }),
+            "{output:?}"
+        );
+        assert_eq!(fs::read(&marker).unwrap(), b"untouched");
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+        let summary = std::str::from_utf8(&output.stdout).unwrap();
+        if linked_directory {
+            assert!(summary.contains("Report error:"), "{summary}");
+            assert!(!summary.contains("Report: "), "{summary}");
+        } else {
+            assert!(
+                !fs::symlink_metadata(results.join("latest.json"))
+                    .unwrap()
+                    .is_symlink()
+            );
+            assert_eq!(latest_report(summary, &results)["status"], "pass");
+        }
+    }
 }
 
 #[test]

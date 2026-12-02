@@ -1,7 +1,7 @@
 # HTTP suites
 
 1. Save one `suite.json` per scenario at `.matato-testing/scenarios/<scenario-id>/suite.json`. Set both the top-level `id` and the single scenario's `id` to the directory name. Use `version: 5`, `kind: "http"`, and an explicit `base_url`.
-2. Run `matato-testing execute publish-and-poll` from the project Git root, or `matato-testing execute '*'` to run all saved scenarios and suites. No fixture policy, wrapper, or receipt is required. Only run trusted configs: requests can alter the target.
+2. Run `matato-testing execute publish-and-poll` from the project directory containing `.matato-testing/`, or `matato-testing execute '*'` to run all saved scenarios and suites. No fixture policy, wrapper, or receipt is required. Only run trusted configs: requests can alter the target.
 
 ```text
 .matato-testing/

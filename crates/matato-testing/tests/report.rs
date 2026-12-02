@@ -1,7 +1,4 @@
-use matato_testing::{
-    contract::{Cleanup, Revision, Status},
-    report,
-};
+use matato_testing::{contract::Revision, report};
 use std::{fs, path::Path, process::Command};
 
 fn git(root: &Path, args: &[&str]) -> String {
@@ -56,7 +53,7 @@ fn provenance_distinguishes_clean_dirty_and_detached_checkouts() {
         .unwrap();
     assert!(probe.status.success(), "{probe:?}");
     fs::create_dir(root.join("nested")).unwrap();
-    assert!(report::revision(&root.join("nested")).is_err());
+    assert_eq!(report::revision(&root.join("nested")).unwrap(), clean);
     fs::remove_dir(root.join("nested")).unwrap();
     fs::write(root.join("untracked"), b"evidence").unwrap();
     assert!(!report::revision(root).unwrap().clean);
@@ -78,7 +75,7 @@ fn provenance_distinguishes_clean_dirty_and_detached_checkouts() {
 #[cfg(target_os = "linux")]
 mod execute_reports {
     use super::*;
-    use matato_testing::contract::{ScenarioResult, VERSION};
+    use matato_testing::contract::{Cleanup, ScenarioResult, Status, VERSION};
     use matato_testing::evidence::*;
     use report::{BindingLabel, RunSummary, SuiteRow};
     use std::{

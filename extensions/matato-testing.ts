@@ -22,12 +22,12 @@ export default function (pi: ExtensionAPI) {
         if (ctx.hasUI) ctx.ui.notify(text, "info");
         else console.log(text);
       };
-      if (!ctx.isIdle()) {
-        show("Wait for the current Pi turn to finish.");
-        return;
-      }
       const [operation, input = ""] = args.trim().match(/^(\S+)\s*([\s\S]*)$/)?.slice(1) ?? [];
       if (operation === "plan" && input) {
+        if (!ctx.isIdle()) {
+          show("Wait for the current Pi turn to finish.");
+          return;
+        }
         if (!ctx.hasUI) {
           show("Use an interactive Pi session or RPC for planning.");
           return;
