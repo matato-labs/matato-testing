@@ -23,7 +23,7 @@ Files are UTF-8. IDs match `[a-z0-9]+([._-][a-z0-9]+)*`. Verification requires a
 2. After readiness, run the selected scenarios in manifest order. Each recipe owns its setup, assertions, and cleanup. Do not rely on state from another scenario.
 3. Attempt managed `stop` once if the CLI attempted `start`, even after failure. Stop only resources the run owns. Read the [fresh report](cli.md#reports).
 
-A command is `{program, args, cwd, timeout_ms}`. Use normalized paths under the Git root, an executable `program`, literal arguments, and a timeout of 1–300000 ms. Use `cwd: "."` for the root. The CLI launches without a shell, PATH lookup, or stdin. It sets `MATATO_TARGET` and `MATATO_RUN_ID`. The CLI clears the inherited environment before setting those variables. Do not detach untracked children.
+A command is `{program, args, cwd, timeout_ms}`. Use normalized paths under the project directory, an executable `program`, literal arguments, and a timeout of 1–300000 ms. Use `cwd: "."` for the root. The CLI launches without a shell, PATH lookup, or stdin. It sets `MATATO_TARGET` and `MATATO_RUN_ID`. The CLI clears the inherited environment before setting those variables. Do not detach untracked children.
 
 ## Recipe result
 

@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 
 use matato_testing::{
     contract::{CommandSpec, Scenario, Status},

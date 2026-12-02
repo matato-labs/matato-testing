@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     contract::{
-        CoveredFile, Inputs, Resolved, git_root, nonce, suite_dir, verification_digest,
+        CoveredFile, Inputs, Resolved, nonce, project_root, suite_dir, verification_digest,
         verified_candidate,
     },
     evidence::Diagnostic,
@@ -96,7 +96,7 @@ impl Candidate {
 /// The operator policy is independent of the draft. The only publication path
 /// consumes a real observation and a committed report from this invocation.
 pub fn verify(root: &Path, id: &str, policy: &Path) -> PlanResult<Output> {
-    let root = git_root(root)?;
+    let root = project_root(root)?;
     let run_id = nonce()?;
     let Ok(candidate) = Candidate::open(&root, id) else {
         return execution::run_candidate(
@@ -201,7 +201,7 @@ fn publish(root: &Path, candidate: &Candidate, policy: &Policy, run_id: &str) ->
 /// Permit one feedback-driven retry after an assertion failure and successful
 /// cleanup. The new revision cannot alter inputs, assertions or timing.
 pub fn revise(root: &Path, id: &str) -> PlanResult<String> {
-    let root = git_root(root)?;
+    let root = project_root(root)?;
     let candidate = Candidate::open(&root, id)?;
     if candidate.staged.retry.is_some() {
         return Err("the one automatic revision has already been used");

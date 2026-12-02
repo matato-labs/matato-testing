@@ -32,26 +32,6 @@ struct Project {
 impl Project {
     fn new(listener: &TcpListener) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            let output = Command::new("git")
-                .current_dir(dir.path())
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-        };
-        git(&["init", "-q"]);
-        git(&[
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "commit",
-            "--no-verify",
-            "--allow-empty",
-            "-qm",
-            "Synthetic project",
-        ]);
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let project = Self { dir, url };
         project.policy(json!({"url":project.url,"get":["/health"],"resources":{"/widgets":"/id"}}));

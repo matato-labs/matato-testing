@@ -1,8 +1,8 @@
 //! CLI-independent draft staging and verify-before-publish.
 
 use crate::contract::{
-    Approval, Binding, CoveredFile, Inputs, Kind, check_candidate_tree, covered_files, git_root,
-    is_hex_id, nonce, normalized, revision_digest, suite_dir, validate_candidate, validate_id,
+    Approval, Binding, CoveredFile, Inputs, Kind, check_candidate_tree, covered_files, is_hex_id,
+    nonce, normalized, project_root, revision_digest, suite_dir, validate_candidate, validate_id,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -48,7 +48,7 @@ struct Staged {
 }
 
 pub fn stage(root: &Path, input: impl Read) -> PlanResult<String> {
-    let root = git_root(root)?;
+    let root = project_root(root)?;
     stage_draft(&root, decode_draft(input)?, None)
 }
 

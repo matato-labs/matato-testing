@@ -10,15 +10,8 @@ use std::{
     process::{Command, Output as GitOutput},
 };
 
-/// Probe the explicit Git worktree root without caller Git environment overrides.
+/// Probe Git metadata for a project directory without caller Git environment overrides.
 pub fn revision(root: &Path) -> Result<Revision, String> {
-    let prefix = git(root, &["rev-parse", "--show-prefix"])?;
-    if !git_text(&prefix)?.is_empty() {
-        return Err(format!(
-            "{}: expected the Git worktree root",
-            root.display()
-        ));
-    }
     let commit = git_text(&git(root, &["rev-parse", "--verify", "HEAD"])?)?.to_owned();
     let branch = git(root, &["symbolic-ref", "--quiet", "HEAD"])?;
     let branch = if branch.status.code() == Some(1) {
@@ -151,7 +144,7 @@ pub struct RunSummary {
     pub end_revision: Option<SafeRevision>,
     pub suites: Vec<SuiteRow>,
     pub diagnostic: Option<Diagnostic>,
-    /// A runner error, such as missing end provenance, does not replace the verdict.
+    /// A runner error does not replace the observed verdict.
     pub runner_error: Option<Diagnostic>,
 }
 

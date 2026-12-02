@@ -11,9 +11,8 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{self, Read},
+    io::Read,
     path::{Path, PathBuf},
-    process::{Command, Output},
 };
 
 pub use catalog::Selection;
@@ -94,34 +93,13 @@ pub(crate) fn nonce() -> Result<String, &'static str> {
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 
-pub(crate) fn git_root(root: &Path) -> Result<PathBuf, &'static str> {
-    let error = "expected a Git worktree root with HEAD";
+pub(crate) fn project_root(root: &Path) -> Result<PathBuf, &'static str> {
+    let error = "expected a project directory";
     let root = root.canonicalize().map_err(|_| error)?;
-    let probe = git(
-        &root,
-        &["rev-parse", "--is-inside-work-tree", "--show-prefix"],
-    )
-    .map_err(|_| error)?;
-    if probe.stdout != b"true\n\n" {
+    if !root.is_dir() {
         return Err(error);
     }
-    git(&root, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| error)?;
     Ok(root)
-}
-
-fn git(root: &Path, args: &[&str]) -> io::Result<Output> {
-    let mut command = Command::new("git");
-    command.current_dir(root).args(args);
-    for (name, _) in
-        std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_"))
-    {
-        command.env_remove(name);
-    }
-    let output = command.output()?;
-    if !output.status.success() {
-        return Err(io::Error::other("Git probe failed"));
-    }
-    Ok(output)
 }
 
 #[derive(Deserialize)]
