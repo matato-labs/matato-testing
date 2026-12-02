@@ -219,14 +219,17 @@ impl<'a> Pending<'a> {
 
 impl LoginPlan<'_> {
     fn acquire(self, http_status: &mut Option<u16>) -> Result<HeaderValue, Diagnostic> {
-        let mut response =
-            send(self.request, self.timeout).map_err(|_| Diagnostic::AuthLoginTransport)?;
+        let response = send(self.request, self.timeout);
+        check_cancelled()?;
+        let mut response = response.map_err(|_| Diagnostic::AuthLoginTransport)?;
         let status = response.status().as_u16();
         *http_status = Some(status);
         if status != self.status || !response.status().is_success() {
             return Err(Diagnostic::AuthLoginStatus);
         }
-        let body = read_body(&mut response).map_err(|_| Diagnostic::AuthLoginTransport)?;
+        let body = read_body(&mut response);
+        check_cancelled()?;
+        let body = body.map_err(|_| Diagnostic::AuthLoginTransport)?;
         if body.len() as u64 > BODY_LIMIT {
             return Err(Diagnostic::AuthToken);
         }
@@ -282,7 +285,7 @@ fn login_request(login: &Login, target: &Url) -> Result<Request<Vec<u8>>, Diagno
             && headers
                 .get_all(header::CONTENT_TYPE)
                 .iter()
-                .any(|value| value != content_type)
+                .any(|value| !matches_media_type(value, content_type))
         {
             return Err(Diagnostic::InvalidManifest);
         }
@@ -291,6 +294,15 @@ fn login_request(login: &Login, target: &Url) -> Result<Request<Vec<u8>>, Diagno
             .or_insert(HeaderValue::from_static(content_type));
     }
     request.body(body).map_err(|_| Diagnostic::InvalidManifest)
+}
+
+fn matches_media_type(header: &HeaderValue, expected: &str) -> bool {
+    header.to_str().is_ok_and(|value| {
+        let media_type = value
+            .split_once(';')
+            .map_or(value, |(media_type, _)| media_type);
+        media_type.trim().eq_ignore_ascii_case(expected)
+    })
 }
 
 fn login_body(login: &Login) -> Result<(Vec<u8>, Option<&'static str>), Diagnostic> {

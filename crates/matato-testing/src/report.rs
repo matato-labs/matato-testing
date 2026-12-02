@@ -101,8 +101,8 @@ impl std::fmt::Display for ReportError {
 
 impl std::error::Error for ReportError {}
 use crate::evidence::{
-    Diagnostic, Evidence, SafeLabel, SafeRevision, SafeScenarioResult, SafeValue, StepStatus,
-    TEXT_LIMIT,
+    Diagnostic, Evidence, SafeLabel, SafeRevision, SafeScenarioResult, SafeValue, StepScope,
+    StepStatus, TEXT_LIMIT,
 };
 use std::{fmt::Write as _, io::Read as _, time::Duration};
 
@@ -340,7 +340,10 @@ fn first_error(run: &RunSummary, evidence: Option<&Evidence>, markdown: bool) ->
         if let (Some(Status::Fail | Status::Blocked), Some(diagnostic)) =
             (suite.verdict, suite.diagnostic)
         {
-            return Some(diagnostic.to_string());
+            return Some(
+                authentication_issue(suite, evidence, markdown)
+                    .unwrap_or_else(|| diagnostic.to_string()),
+            );
         }
     }
     if let Some(evidence) = evidence
@@ -353,6 +356,24 @@ fn first_error(run: &RunSummary, evidence: Option<&Evidence>, markdown: bool) ->
         return Some(step_line(step, evidence, markdown, false));
     }
     run.diagnostic.map(|d| d.to_string())
+}
+
+fn authentication_issue(
+    suite: &SuiteRow,
+    evidence: Option<&Evidence>,
+    markdown: bool,
+) -> Option<String> {
+    let evidence = evidence?;
+    let step = evidence
+        .steps
+        .iter()
+        .chain(&evidence.first_omitted_error)
+        .find(|step| {
+            step.key.suite_id == suite.id
+                && matches!(step.key.scope, StepScope::Authentication(_))
+                && step.status == StepStatus::Blocked
+        })?;
+    Some(step_line(step, evidence, markdown, false))
 }
 
 struct Output {

@@ -151,7 +151,10 @@ fn oauth_exchange(listener: TcpListener) {
     let mut stream = accept(&listener, "POST /token");
     let (headers, body) = read_request(&mut stream, "POST /token");
     assert!(!headers.contains_key("authorization"));
-    assert_eq!(headers["content-type"], "application/x-www-form-urlencoded");
+    assert_eq!(
+        headers["content-type"],
+        "Application/X-WWW-Form-Urlencoded; charset=UTF-8"
+    );
     assert_eq!(
         body,
         b"grant_type=client_credentials&client_secret=form+credential%2B%26%3D%25%C3%A9"
@@ -170,6 +173,7 @@ fn endpoint_token_is_shared_across_scenarios_but_selection_only_loads_its_identi
         "billing",
         json!({
             "method":"POST","url":format!("http://{}/token",oauth.local_addr().unwrap()),"status":200,
+            "headers":[["Content-Type","Application/X-WWW-Form-Urlencoded; charset=UTF-8"]],
             "form":[["grant_type","client_credentials"],["client_secret",{"env":"MATATO_OAUTH_SECRET"}]]
         }),
     );
@@ -260,9 +264,17 @@ fn bad_suite_setup_skips_steps_and_cleanup_while_other_suites_run() {
         .unwrap();
     let (path, trace) = read_report(output, 2);
     server.join().unwrap();
-    assert!(trace.contains("Authentication widget-check/user/missing (setup): blocked"));
+    assert!(
+        trace.contains("First issue: Authentication widget-check/user/missing (setup): blocked")
+    );
     assert!(trace.contains("Step widget-check/work/delete (cleanup): not_run"));
     let snapshot: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert!(
+        snapshot["first_issue"]
+            .as_str()
+            .unwrap()
+            .contains("widget-check/user/missing")
+    );
     assert_eq!(snapshot["suites"][0]["cleanup"], "not_required");
     assert_eq!(snapshot["suites"][0]["scenarios"][0]["status"], "not_run");
     assert!(
@@ -272,6 +284,50 @@ fn bad_suite_setup_skips_steps_and_cleanup_while_other_suites_run() {
             .contains("environment input")
     );
     assert_eq!(snapshot["suites"][1]["status"], "pass");
+    unreachable_before_replay(listener);
+}
+
+#[test]
+fn cancelling_an_inflight_login_reports_cancellation_without_replay() {
+    let listener = loopback();
+    let project = Project::new(&listener);
+    save_suite(
+        &project,
+        &json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
+            "authentication":[login_identity("user", "operator", json!({
+                "method":"POST","path":"/login","status":200,"timeout_ms":1000
+            }))],
+            "scenarios":[{"id":"work","steps":[read_step("read", "/work", auth("user", "operator"))],
+                "cleanup":{"id":"delete","method":"DELETE","path":"/owned","status":204}}]
+        }),
+    );
+    let worker = project
+        .cli_command(&["execute", "widget-check"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let login = accept_request(&listener, "POST /login");
+    // SAFETY: the worker is our own child and has not been reaped.
+    let signal = unsafe { libc::kill(worker.id() as libc::pid_t, libc::SIGINT) };
+    let output = worker.wait_with_output().unwrap();
+    drop(login);
+    assert_eq!(signal, 0);
+    let (path, summary) = read_report(output, 2);
+    assert!(
+        summary.contains("First issue: Authentication widget-check/user/operator"),
+        "{summary}"
+    );
+    let snapshot: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert!(
+        snapshot["first_issue"]
+            .as_str()
+            .unwrap()
+            .contains("run cancelled")
+    );
+    assert_eq!(snapshot["suites"][0]["diagnostic"], "run cancelled");
+    assert_eq!(snapshot["suites"][0]["cleanup"], "not_required");
+    assert_eq!(snapshot["suites"][0]["scenarios"][0]["status"], "not_run");
     unreachable_before_replay(listener);
 }
 
