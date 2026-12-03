@@ -37,7 +37,12 @@ pub(super) fn dispatch(
             run_browser(&suite, &binding, evidence, progress),
         ),
         Resolved::InteractiveBrowser(suite) => (
-            BindingLabel::BrowserFixture(SafeLabel::id(&suite.fixture)),
+            match &suite.target {
+                contract::interactive::Target::Managed(id) => {
+                    BindingLabel::BrowserFixture(SafeLabel::id(id))
+                }
+                contract::interactive::Target::Existing(_) => BindingLabel::BrowserOrigin,
+            },
             run_interactive(&suite, evidence, progress),
         ),
     };

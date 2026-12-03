@@ -1,21 +1,38 @@
 //! Direct browser suites declare actions, never a target or executable code.
 use super::{
-    browser::Selector,
+    browser::{Selector, parse_origin},
     http::{literal_path, path_segment},
     validate_id,
 };
 use serde::Deserialize;
 use std::collections::BTreeSet;
+use url::{Host, Url};
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub struct Suite {
+    pub id: String,
+    pub target: Target,
+    pub scenarios: Vec<Scenario>,
+}
+
+#[derive(Debug)]
+pub enum Target {
+    Managed(String),
+    Existing(Url),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
     version: u32,
     #[serde(rename = "kind")]
     _kind: Kind,
-    pub id: String,
-    pub fixture: String,
-    pub scenarios: Vec<Scenario>,
+    id: String,
+    #[serde(default, deserialize_with = "present_string")]
+    fixture: Option<String>,
+    #[serde(default, deserialize_with = "present_string")]
+    origin: Option<String>,
+    scenarios: Vec<Scenario>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -60,6 +77,10 @@ pub enum Action {
     AssertUrl { path: String },
 }
 
+fn present_string<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(value).map(Some)
+}
+
 fn default_timeout() -> u64 {
     super::browser::DEFAULT_TIMEOUT_MS
 }
@@ -67,25 +88,40 @@ fn default_timeout() -> u64 {
 impl Suite {
     pub(super) fn parse(bytes: &[u8], id: &str) -> Result<Self, &'static str> {
         let invalid = "invalid interactive browser manifest";
-        let suite: Self = serde_json::from_slice(bytes).map_err(|_| invalid)?;
-        if suite.version != 6
-            || suite.id != id
-            || !valid_id(id)
-            || !valid_id(&suite.fixture)
-            || !(1..=16).contains(&suite.scenarios.len())
-        {
+        let wire: Manifest = serde_json::from_slice(bytes).map_err(|_| invalid)?;
+        let target = match (wire.version, wire.fixture, wire.origin) {
+            (6, Some(fixture), None) if valid_id(&fixture) => Target::Managed(fixture),
+            (7, None, Some(origin)) => Target::Existing(existing_origin(&origin).ok_or(invalid)?),
+            _ => return Err(invalid),
+        };
+        if wire.id != id || !valid_id(id) || !(1..=16).contains(&wire.scenarios.len()) {
             return Err(invalid);
         }
         let mut ids = BTreeSet::new();
-        if !suite
+        if !wire
             .scenarios
             .iter()
             .all(|s| ids.insert(&s.id) && s.valid())
         {
             return Err(invalid);
         }
-        Ok(suite)
+        Ok(Self {
+            id: wire.id,
+            target,
+            scenarios: wire.scenarios,
+        })
     }
+}
+
+fn existing_origin(value: &str) -> Option<Url> {
+    let url = parse_origin(value)?;
+    let trusted_transport = url.scheme() == "https"
+        || match url.host()? {
+            Host::Domain(host) => host == "localhost",
+            Host::Ipv4(ip) => ip.is_loopback(),
+            Host::Ipv6(ip) => ip.is_loopback(),
+        };
+    trusted_transport.then_some(url)
 }
 
 pub(crate) fn literal_target(target: &str) -> bool {

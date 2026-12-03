@@ -100,7 +100,8 @@ Use a saved suite ID or unique scenario ID. A suite ID takes precedence. Verifie
 | [Direct HTTP/WebSocket](http-suites.md) | Uses `base_url` from the config. `--url` overrides it. |
 | Verified HTTP | `--url <base-url>` |
 | Verified read-only browser (V4) | `--url <origin> --fixture <id>` |
-| [Interactive browser (V6)](interactive-browser.md) | `--fixture <id>` and an operator fixture policy. Explicit suite or scenario selection only. |
+| [Existing browser instance (V7)](interactive-browser.md#use-an-existing-instance-v7) | Uses the saved `origin`. No binding options or fixture policy. Explicit suite or scenario selection only. |
+| [Managed interactive browser (V6)](interactive-browser.md) | `--fixture <id>` and an operator fixture policy. Explicit suite or scenario selection only. |
 | [Command](v1-contract.md) | `--profile <id>` |
 
 ```sh
@@ -126,7 +127,7 @@ In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the
 
 ## Optional browser adapter
 
-For declarative CRUD and run-owned fixture lifecycle, use [interactive browser suites (V6)](interactive-browser.md). The following instructions cover the separate read-only V4 format.
+Interactive browser suites use V7 for an [existing instance](interactive-browser.md#use-an-existing-instance-v7) or V6 for a [managed fixture](interactive-browser.md#use-a-managed-fixture-v6). Both use the following browser provision. The manifest and replay rules below it describe the separate read-only V4 format.
 
 1. Build with Rust 1.95+ and prefilled dependencies: `PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 cargo build --locked --offline -p matato-testing --features browser`.
 2. Set `MATATO_BROWSER_DRIVER_DIR` to the absolute path of a trusted Playwright 1.65.1 bundle with `node`, `package/cli.js`, and `package/package.json`. Set `MATATO_BROWSER_CHROMIUM` to the absolute path to Chromium `159.0.8154.6`. Replay does not download either.

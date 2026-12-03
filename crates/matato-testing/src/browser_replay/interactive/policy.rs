@@ -33,14 +33,14 @@ pub(super) struct Policy {
     pub write: BTreeMap<String, BTreeSet<String>>,
 }
 
-pub(super) struct Target {
+pub(super) struct Managed {
     pub policy: Policy,
     pub origin: Url,
     marker: PathBuf,
 }
 
-impl Target {
-    pub fn load(path: &Path, suite: &Suite) -> Option<Self> {
+impl Managed {
+    pub fn load(path: &Path, suite: &Suite, fixture: &str) -> Option<Self> {
         if !path.is_absolute() {
             return None;
         }
@@ -63,7 +63,7 @@ impl Target {
         if origin.scheme() != "http"
             || !super::super::loopback(&origin)
             || origin.port().is_none()
-            || !policy.allows_suite(suite)
+            || !policy.allows_suite(suite, fixture)
         {
             return None;
         }
@@ -77,19 +77,6 @@ impl Target {
             origin,
             marker,
         })
-    }
-
-    pub fn closes_offline(&self, candidate: &str) -> bool {
-        let Ok(mut url) = Url::parse(candidate) else {
-            return false;
-        };
-        url.scheme() == "ws"
-            && url.set_scheme("http").is_ok()
-            && url.origin() == self.origin.origin()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.fragment().is_none()
-            && self.policy.offline_websocket.contains(url.path())
     }
 
     /// Remains on disk after failed teardown or uncatchable termination. Do not auto-recover.
@@ -107,10 +94,14 @@ impl Target {
 }
 
 impl Policy {
-    fn allows_suite(&self, suite: &Suite) -> bool {
+    pub fn closes_offline(&self, path: &str) -> bool {
+        self.offline_websocket.contains(path)
+    }
+
+    fn allows_suite(&self, suite: &Suite, fixture: &str) -> bool {
         self.version == 1
             && (1..=MAX_REQUESTS).contains(&self.request_limit)
-            && self.fixture == suite.fixture
+            && self.fixture == fixture
             && literal_path(&self.ready_path)
             && self
                 .get

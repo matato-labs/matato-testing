@@ -94,6 +94,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def owns_request(self):
+        owner = self.headers.get(OWNER)
+        return owner == RUN if self.server.require_owner else owner is None
+
     def do_GET(self):
         if self.path == '/notifications':
             audit('SOCKET')
@@ -109,10 +113,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     time.sleep(0.01)
                 return self.reply(status=503)
             return self.reply(json.dumps({'run_id': RUN, 'synthetic': True, 'state': 'dirty' if self.server.row else 'empty'}).encode())
-        if self.headers.get(OWNER) != RUN:
+        if not self.owns_request():
             return self.reply(status=403)
         if self.path == '/':
-            return self.reply(HTML, 'text/html')
+            other = os.environ.get('OTHER_TEST_ORIGIN')
+            link = f'<a href="{other}">Other site</a>'.encode() if other else b''
+            return self.reply(HTML + link, 'text/html')
         if self.path == '/app.js':
             return self.reply(SCRIPT, 'application/javascript')
         if self.path == '/widget':
@@ -127,7 +133,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # Record any arrival, even if it lacks an owner and cannot mutate.
             audit('FORBIDDEN')
             return self.reply(status=403)
-        if self.headers.get(OWNER) != RUN:
+        if not self.owns_request():
             return self.reply(status=403)
         if self.path == '/stop' and self.command == 'POST':
             self.server.stopping = True
@@ -145,9 +151,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_POST = do_PATCH = do_DELETE = mutate
 
 
-def serve():
+def serve(require_owner=True):
     port = int(ORIGIN.rsplit(':', 1)[1])
     with http.server.HTTPServer(('127.0.0.1', port), Handler) as server:
+        server.require_owner = require_owner
         server.stopping = False
         server.row = None
         audit('START')
@@ -192,5 +199,8 @@ elif sys.argv[1] == 'ready':
 elif sys.argv[1] in ('stop', 'unsafe-stop'):
     stop()
     sys.exit(int(sys.argv[1] == 'unsafe-stop'))
+elif sys.argv[1] == 'serve-existing':
+    STATE.mkdir()
+    serve(require_owner=False)
 else:
     serve()

@@ -9,6 +9,7 @@ pub enum Diagnostic {
     StaleCandidate,
     FixturePolicy,
     BrowserScopeDenied,
+    BrowserOriginDenied,
     BrowserRequestLimit,
     CandidateAttempted,
     MissingBinding,
@@ -42,6 +43,7 @@ impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(
             self.preflight_message()
+                .or_else(|| self.auth_message())
                 .unwrap_or_else(|| self.replay_message()),
         )
     }
@@ -77,19 +79,28 @@ impl Diagnostic {
         })
     }
 
-    fn replay_message(self) -> &'static str {
-        match self {
-            Self::FixtureUnavailable => "fixture unavailable",
-            Self::BrowserScopeDenied => "browser traffic outside operator fixture policy",
-            Self::BrowserRequestLimit => "browser request limit exceeded",
-            Self::PlatformUnavailable => "platform unavailable",
-            Self::PreconditionFailed => "precondition failed",
-            Self::SetupFailed => "setup failed",
+    fn auth_message(self) -> Option<&'static str> {
+        Some(match self {
             Self::AuthEnvironment => "authentication environment input missing or invalid",
             Self::AuthLoginTransport => "authentication login request failed",
             Self::AuthLoginStatus => "authentication login returned an unexpected HTTP status",
             Self::AuthToken => "authentication token missing or invalid",
             Self::AuthDestination => "authentication request destination not allowed",
+            _ => return None,
+        })
+    }
+
+    fn replay_message(self) -> &'static str {
+        match self {
+            Self::FixtureUnavailable => "fixture unavailable",
+            Self::BrowserScopeDenied => "browser traffic outside operator fixture policy",
+            Self::BrowserOriginDenied => {
+                "browser traffic outside saved browser origin or supported scope"
+            }
+            Self::BrowserRequestLimit => "browser request limit exceeded",
+            Self::PlatformUnavailable => "platform unavailable",
+            Self::PreconditionFailed => "precondition failed",
+            Self::SetupFailed => "setup failed",
             Self::TransportFailed => "transport failed",
             Self::InteractionFailed => "browser interaction failed",
             Self::SupervisionFailed => "process supervision failed",
@@ -98,7 +109,7 @@ impl Diagnostic {
             Self::CleanupFailed => "cleanup failed",
             Self::Cancelled => "run cancelled",
             Self::ProvenanceUnavailable => "Git provenance unavailable",
-            _ => unreachable!("preflight diagnostics are rendered separately"),
+            _ => unreachable!("diagnostic is rendered separately"),
         }
     }
 }

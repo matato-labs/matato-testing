@@ -4,6 +4,7 @@ use std::path::Path;
 
 pub(crate) struct Review {
     pub suite: String,
+    pub origin: Option<url::Url>,
     pub scenarios: Vec<Scenario>,
 }
 
@@ -33,8 +34,13 @@ pub(crate) fn read(root: &Path, id: &str) -> Result<Review, &'static str> {
     let (bytes, _) = load::manifest(&root, &selected.suite)?;
     let (_, kind, scenarios) = manifest_parts(&bytes, &selected.suite)?;
     let id = selected.scenario.as_deref();
+    let mut origin = None;
     let scenarios = if kind == Kind::InteractiveBrowser {
-        super::interactive::Suite::parse(&bytes, &selected.suite)?
+        let suite = super::interactive::Suite::parse(&bytes, &selected.suite)?;
+        if let super::interactive::Target::Existing(url) = suite.target {
+            origin = Some(url);
+        }
+        suite
             .scenarios
             .into_iter()
             .filter(|scenario| id.is_none_or(|id| scenario.id == id))
@@ -52,6 +58,7 @@ pub(crate) fn read(root: &Path, id: &str) -> Result<Review, &'static str> {
     }
     Ok(Review {
         suite: selected.suite,
+        origin,
         scenarios,
     })
 }

@@ -1,4 +1,4 @@
-use super::policy::Target;
+use super::{policy::Managed, target::Destination};
 use crate::browser_replay::{
     IO_BOUND,
     gateway::{RESPONSE_LIMIT, agent, bounded_agent, safe_page_url},
@@ -58,20 +58,16 @@ impl Traffic {
         self.issue.get().copied()
     }
 
-    pub fn deny(&self) {
-        self.mark(Diagnostic::BrowserScopeDenied);
-    }
-
-    fn mark(&self, issue: Diagnostic) {
+    pub fn mark(&self, issue: Diagnostic) {
         let _ = self.issue.set(issue);
     }
 }
 
 pub(super) struct Gateway {
-    pub target: Arc<Target>,
+    pub target: Arc<Destination>,
     pub traffic: Arc<Traffic>,
     pub frame: String,
-    pub run_id: String,
+    pub run_id: Option<String>,
     pub active: Arc<AtomicBool>,
 }
 
@@ -85,12 +81,12 @@ impl Gateway {
             self.traffic.mark(Diagnostic::TransportFailed);
             return route.abort(None).await;
         }
-        if !self.traffic.charge(self.target.policy.request_limit) {
+        if !self.traffic.charge(self.target.request_limit()) {
             return route.abort(None).await;
         }
         let request = route.request();
         let Some(upstream) = self.request(&request) else {
-            self.traffic.deny();
+            self.traffic.mark(self.target.denial());
             return route.abort(None).await;
         };
         // Deliberately synchronous: no upstream task can outlive teardown.
@@ -110,30 +106,34 @@ impl Gateway {
     }
 
     fn request(&self, request: &Request) -> Option<Upstream<Vec<u8>>> {
-        let url = safe_page_url(&self.target.origin, &request.url())?;
+        let mut url = safe_page_url(self.target.origin(), &request.url())?;
         if request.frame()?.guid() != self.frame || url.fragment().is_some() {
             return None;
         }
         let method = request.method();
         let method = method.as_str();
-        let policy = &self.target.policy;
         let body = request.post_data_buffer().unwrap_or_default();
-        let builder = Upstream::builder()
-            .method(method)
-            .uri(url.as_str())
-            .header(OWNER, &self.run_id);
+        let mut builder = Upstream::builder().method(method);
+        if let Some(run_id) = &self.run_id {
+            builder = builder.header(OWNER, run_id);
+        }
+        // Never resolve the reserved HTTP hostname via ambient DNS or hosts configuration.
+        if url.scheme() == "http" && url.host_str() == Some("localhost") {
+            let host = url
+                .port()
+                .map_or_else(|| "localhost".into(), |port| format!("localhost:{port}"));
+            builder = builder.header("host", host);
+            url.set_host(Some("127.0.0.1")).ok()?;
+        }
         let builder = if method == "GET" {
-            if !body.is_empty() || !policy.allows_read(&url) {
+            if !body.is_empty() || !self.target.allows_read(&url) {
                 return None;
             }
             builder
         } else {
             if url.query().is_some()
                 || body.len() > BODY_LIMIT
-                || !policy
-                    .write
-                    .get(method)
-                    .is_some_and(|paths| paths.contains(url.path()))
+                || !self.target.allows_write(method, &url)
             {
                 return None;
             }
@@ -153,7 +153,7 @@ impl Gateway {
                 _ => return None,
             }
         };
-        builder.body(body).ok()
+        builder.uri(url.as_str()).body(body).ok()
     }
 }
 
@@ -198,7 +198,7 @@ struct Proof {
     synthetic: bool,
 }
 
-pub(super) fn prove(target: &Target, run_id: &str) -> bool {
+pub(super) fn prove(target: &Managed, run_id: &str) -> bool {
     let Ok(url) = target.origin.join(&target.policy.ready_path) else {
         return false;
     };

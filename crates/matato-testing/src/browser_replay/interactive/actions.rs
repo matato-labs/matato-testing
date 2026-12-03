@@ -1,7 +1,7 @@
 use super::{
     Replay,
     network::{Gateway, Traffic},
-    policy::Target,
+    target::Destination,
 };
 use crate::{
     browser_replay::{
@@ -32,8 +32,8 @@ use std::{
 use tokio::time::{sleep, timeout};
 
 pub(super) struct Session {
-    target: Arc<Target>,
-    run_id: String,
+    target: Arc<Destination>,
+    run_id: Option<String>,
     traffic: Arc<Traffic>,
     context: Option<BrowserContext>,
     page: Option<Page>,
@@ -42,10 +42,10 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub fn new(target: Arc<Target>, run_id: &str) -> Self {
+    pub fn new(target: Arc<Destination>, run_id: Option<&str>) -> Self {
         Self {
             target,
-            run_id: run_id.into(),
+            run_id: run_id.map(str::to_owned),
             traffic: Arc::default(),
             context: None,
             page: None,
@@ -79,9 +79,10 @@ impl Session {
         let page = context.new_page().await?;
         self.active = Arc::new(AtomicBool::new(true));
         let traffic = self.traffic.clone();
+        let denial = self.target.denial();
         context
             .on_page(move |popup| {
-                traffic.deny();
+                traffic.mark(denial);
                 async move { popup.close().await }
             })
             .await?;
@@ -92,10 +93,10 @@ impl Session {
             .route_web_socket("**/*", move |socket| {
                 // No upstream WebSocket is ever opened, even for an optional channel.
                 if active.load(Relaxed)
-                    && !(traffic.charge(target.policy.request_limit)
+                    && !(traffic.charge(target.request_limit())
                         && target.closes_offline(socket.url()))
                 {
-                    traffic.deny();
+                    traffic.mark(target.denial());
                 }
                 async move { socket.close(None).await }
             })
@@ -190,10 +191,10 @@ impl Session {
             return result;
         }
         let page = self.page.as_ref().ok_or(TRANSPORT)?;
-        let url = safe_page_url(&self.target.origin, &page.url())
-            .ok_or((StepStatus::Blocked, Diagnostic::BrowserScopeDenied))?;
-        if !self.target.policy.allows_read(&url) {
-            return Err((StepStatus::Blocked, Diagnostic::BrowserScopeDenied));
+        let denial = (StepStatus::Blocked, self.target.denial());
+        let url = safe_page_url(self.target.origin(), &page.url()).ok_or(denial)?;
+        if !self.target.allows_read(&url) {
+            return Err(denial);
         }
         result
     }
@@ -218,7 +219,7 @@ impl Session {
         let options = GotoOptions::new().timeout(bound);
         match action {
             Action::Navigate { path } | Action::FreshContext { path } => {
-                let url = relative_url(&self.target.origin, path).ok_or(TRANSPORT)?;
+                let url = relative_url(self.target.origin(), path).ok_or(TRANSPORT)?;
                 page.goto(url.as_str(), Some(options))
                     .await
                     .map_err(|_| TRANSPORT)?;
@@ -297,7 +298,7 @@ async fn interact(page: &Page, action: &Action, bound: Duration) -> Result<(), I
 
 async fn assertion(
     page: &Page,
-    target: &Target,
+    target: &Destination,
     action: &Action,
     bound: Duration,
 ) -> Result<(), Issue> {
@@ -308,7 +309,7 @@ async fn assertion(
             return Err(TRANSPORT);
         }
         let matched = if let Action::AssertUrl { path } = action {
-            relative_url(&target.origin, path) == safe_page_url(&target.origin, &page.url())
+            relative_url(target.origin(), path) == safe_page_url(target.origin(), &page.url())
         } else {
             matched(selector.as_ref().ok_or(TRANSPORT)?, action)
                 .await
