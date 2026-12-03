@@ -16,6 +16,8 @@ use std::{
 const SUITE: &str = ".matato-testing/suites/widget-check";
 const DRAFTS: &str = ".matato-testing/drafts";
 
+#[path = "verification/auth.rs"]
+mod auth;
 #[path = "verification/command.rs"]
 mod command;
 #[cfg(feature = "browser")]
@@ -43,12 +45,16 @@ impl Project {
     }
 
     fn cli(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_matato-testing"))
+        self.cli_command(args).output().unwrap()
+    }
+
+    fn cli_command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_matato-testing"));
+        command
             .current_dir(self.dir.path())
             .args(args)
-            .env("MATATO_TEST_ONLY_MARKER", "synthetic-not-a-credential")
-            .output()
-            .unwrap()
+            .env("MATATO_TEST_ONLY_MARKER", "synthetic-not-a-credential");
+        command
     }
 
     fn policy(&self, value: Value) {
@@ -305,70 +311,6 @@ fn retired_manifests_do_not_reach_replay_or_stage() {
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 
-#[test]
-fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let project = Project::new(&listener);
-    fs::remove_file(project.path("fixture.json")).unwrap();
-    let suite = json!({"version":5,"kind":"http","id":"publish-and-poll","base_url":project.url,
-    "scenarios":[{"id":"publish-and-poll","description":"A job returns its original value.","steps":[
-        {"id":"publish","method":"POST","path":"/publish","query":[["tag","one"],["tag","two"]],
-            "headers":[["Authorization","Bearer test-only-secret"]],"body":{"value":"widget"},
-            "status":202,"capture":{"name":"job","pointer":"/id"}},
-        {"id":"poll","method":"POST","url":format!("{}poll?view=full",project.url),
-            "body":{"job_id":null},"body_captures":{"/job_id":"job"},"status":200,
-            "expect_body":{"state":"done","result":"widget","updated_at":"{{string}}"},
-            "poll":{"timeout_ms":2000,"interval_ms":25}},
-        {"id":"options","method":"OPTIONS","path":"/jobs/{job}","status":204}
-    ]}]});
-    let manifest = save_scenario(&project, &suite);
-    let review = project.cli(&["describe", "publish-and-poll"]);
-    assert!(review.status.success(), "{review:?}");
-    assert!(String::from_utf8_lossy(&review.stdout).contains("A job returns its original value."));
-    let server = thread::spawn(move || {
-        for (request, expected, status, response) in [
-            (
-                "POST /publish?tag=one&tag=two",
-                Some(json!({"value":"widget"})),
-                202,
-                r#"{"id":42}"#,
-            ),
-            (
-                "POST /poll?view=full",
-                Some(json!({"job_id":42})),
-                200,
-                r#"{"state":"pending"}"#,
-            ),
-            (
-                "POST /poll?view=full",
-                Some(json!({"job_id":42})),
-                200,
-                r#"{"state":"done","result":"widget","updated_at":"2026-03-19T10:15:00Z"}"#,
-            ),
-            ("OPTIONS /jobs/42", None, 204, ""),
-        ] {
-            let mut stream = accept(&listener, request);
-            let (headers, body) = read_request(&mut stream, request);
-            if let Some(expected) = expected {
-                assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
-                assert_eq!(headers["content-type"], "application/json");
-            } else {
-                assert!(body.is_empty());
-            }
-            if status == 202 {
-                assert_eq!(headers["authorization"], "Bearer test-only-secret");
-            }
-            write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
-        }
-    });
-    let (_, report) = read_report(project.cli(&["execute", "*", "--verbose"]), 0);
-    assert!(report.contains("Scenario publish-and-poll: pass"));
-    assert!(!report.contains("test-only-secret"));
-    assert_eq!(fs::read_to_string(manifest).unwrap(), suite.to_string());
-    server.join().unwrap();
-}
-
 fn save_scenario(project: &Project, suite: &Value) -> PathBuf {
     let id = suite["id"].as_str().unwrap();
     let dir = project.path(&format!(".matato-testing/scenarios/{id}"));
@@ -389,8 +331,10 @@ fn parallel_suites_overlap_and_check_every_http_iteration() {
         &project,
         &json!({
             "version":5,"kind":"http","id":"a-repeat","base_url":project.url,
+            "authentication":[{"primitive":"user","primitive_id":"operator","source":{"type":"env","var":"MATATO_TEST_LEFT"}}],
             "scenarios":[{"id":"a-repeat","steps":[
                 {"id":"read","method":"GET","path":"/jobs","status":200,"repeat":{"count":3,"mode":"parallel"},
+                    "auth":{"method":"bearer","primitive":"user","primitive_id":"operator"},
                     "expect_body":{"jobs":[{"state":"done","updated_at":"{{string}}"}]}},
                 {"id":"after","method":"GET","path":"/after","status":200}
             ]}]
@@ -400,14 +344,23 @@ fn parallel_suites_overlap_and_check_every_http_iteration() {
         &project,
         &json!({
             "version":5,"kind":"http","id":"b-ready","base_url":format!("http://{}", other.local_addr().unwrap()),
-            "scenarios":[{"id":"b-ready","steps":[{"id":"ready","method":"GET","path":"/ready","status":204}]}]
+            "authentication":[{"primitive":"user","primitive_id":"operator","source":{"type":"env","var":"MATATO_TEST_RIGHT"}}],
+            "scenarios":[{"id":"b-ready","steps":[{"id":"ready","method":"GET","path":"/ready","status":204,
+                "auth":{"method":"bearer","primitive":"user","primitive_id":"operator"}}]}]
         }),
     );
     let server = thread::spawn(move || {
         let streams: Vec<_> = (0..3)
-            .map(|_| accept_request(&listener, "GET /jobs"))
+            .map(|_| {
+                let mut stream = accept(&listener, "GET /jobs");
+                let (headers, _) = read_request(&mut stream, "GET /jobs");
+                assert_eq!(headers["authorization"], "Bearer left-token");
+                stream
+            })
             .collect();
-        let mut ready = accept_request(&other, "GET /ready");
+        let mut ready = accept(&other, "GET /ready");
+        let (headers, _) = read_request(&mut ready, "GET /ready");
+        assert_eq!(headers["authorization"], "Bearer right-token");
         ready
             .write_all(b"HTTP/1.1 204 Fixture\r\nConnection: close\r\n\r\n")
             .unwrap();
@@ -426,7 +379,12 @@ fn parallel_suites_overlap_and_check_every_http_iteration() {
         listener
     });
     let (path, report) = read_report(
-        project.cli(&["execute", "*", "--suite-mode", "parallel", "--verbose"]),
+        project
+            .cli_command(&["execute", "*", "--suite-mode", "parallel", "--verbose"])
+            .env("MATATO_TEST_LEFT", "left-token")
+            .env("MATATO_TEST_RIGHT", "right-token")
+            .output()
+            .unwrap(),
         1,
     );
     let latest: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
@@ -564,6 +522,17 @@ fn blocks_out_of_scope_or_unowned_writes_before_any_fixture_io() {
         m["recipe"]["scenarios"][0]["steps"][0]["query"] = json!([["mode", "other"]]);
     });
     assert!(project.try_stage(&query).is_err());
+    let mut auth_config = draft.clone();
+    change_manifest(&mut auth_config, |m| {
+        m["recipe"]["authentication"] = json!([])
+    });
+    assert!(project.try_stage(&auth_config).is_err());
+    let mut auth_step = draft.clone();
+    change_manifest(&mut auth_step, |m| {
+        m["recipe"]["scenarios"][0]["steps"][0]["auth"] =
+            json!({"method":"bearer","primitive":"user","primitive_id":"operator"});
+    });
+    assert!(project.try_stage(&auth_step).is_err());
     let mut socket = draft.clone();
     change_manifest(&mut socket, |m| {
         m["recipe"]["scenarios"][0]["steps"][0] = json!({"id":"connect","connection":"events",

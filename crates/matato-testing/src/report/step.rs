@@ -1,7 +1,7 @@
 use super::{assertion, display_label, elapsed, status};
 use crate::evidence::{
     Artifact, CommandEvidence, Evidence, HttpRequest, HttpResponse, MissingReason, Phase,
-    SafeHeaders, StdinMode, StepEvidence, StepKey, StepPayload,
+    SafeHeaders, StdinMode, StepEvidence, StepKey, StepPayload, StepScope,
 };
 use std::fmt::Write;
 
@@ -25,32 +25,24 @@ fn render(
     links: bool,
     step_id_only: bool,
 ) -> String {
-    let label = |value| display_label(value, markdown);
     let key = &step.key;
     let phase = match step.phase {
         Phase::Setup => "setup",
         Phase::Replay => "replay",
         Phase::Cleanup => "cleanup",
     };
-    let mut step_id = label(&key.step_id);
-    if let Some(iteration) = key.iteration {
-        let _ = write!(step_id, " [iteration {iteration}]");
-    }
-    let name = if step_id_only {
-        step_id
-    } else {
-        format!(
-            "{}/{}/{step_id}",
-            label(&key.suite_id),
-            label(&key.scenario_id)
-        )
-    };
-    let mut line = format!("Step {name} ({phase}): {}", status(step.status));
+    let name = step_name(key, markdown, step_id_only);
+    let mut line = format!("{name} ({phase}): {}", status(step.status));
     if let Some(time) = step.elapsed {
         let _ = write!(line, "; {}", elapsed(Some(time)));
     }
     assertion(&mut line, step.detail, step.expected, step.actual);
     match &step.payload {
+        StepPayload::Authentication { http_status } => {
+            if let Some(code) = http_status {
+                let _ = write!(line, "; login HTTP status: {code}");
+            }
+        }
         StepPayload::None(reason) => {
             let _ = write!(line, "; evidence missing: {reason}");
         }
@@ -71,6 +63,22 @@ fn render(
         }
     }
     line
+}
+
+fn step_name(key: &StepKey, markdown: bool, step_id_only: bool) -> String {
+    let label = |value| display_label(value, markdown);
+    let mut step_id = label(&key.step_id);
+    if let Some(iteration) = key.iteration {
+        let _ = write!(step_id, " [iteration {iteration}]");
+    }
+    let suite_id = label(&key.suite_id);
+    match &key.scope {
+        StepScope::Scenario(_) if step_id_only => format!("Step {step_id}"),
+        StepScope::Scenario(id) => format!("Step {suite_id}/{}/{step_id}", label(id)),
+        StepScope::Authentication(primitive) => {
+            format!("Authentication {suite_id}/{}/{step_id}", label(primitive))
+        }
+    }
 }
 
 fn command_line(line: &mut String, cmd: &CommandEvidence) {

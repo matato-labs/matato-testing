@@ -13,19 +13,17 @@ use crate::{
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    io::Read,
     time::{Duration, Instant},
 };
-use ureq::{
-    Agent,
-    http::{HeaderMap, Request, header},
-};
+use ureq::http::{HeaderMap, Request, header};
 use url::Url;
 
+mod auth;
+mod exchange;
 mod repeat;
 mod socket;
 
-const BODY_LIMIT: u64 = 1024 * 1024;
+use exchange::{BODY_LIMIT, capture_segment, read_body, resolve_endpoint, send};
 
 type Captures = BTreeMap<String, Value>;
 
@@ -36,7 +34,30 @@ pub fn run_with_evidence(
     scenario_id: Option<&str>,
     evidence: &mut Evidence,
 ) -> SuiteOutcome {
+    // Unlike the CLI adapter, library callers can pass a suite directly from serde.
+    if suite.has_authentication_config()
+        && http::validate_suite(suite, &suite.id, !suite.is_direct()).is_err()
+    {
+        return blocked_setup(
+            &suite.id,
+            &selected_scenarios(suite, scenario_id),
+            Diagnostic::InvalidManifest,
+            evidence,
+            &|_| {},
+        );
+    }
     run_observed(suite, target, scenario_id, evidence, &|_| {})
+}
+
+fn selected_scenarios<'a>(
+    suite: &'a HttpSuite,
+    scenario_id: Option<&str>,
+) -> Vec<&'a HttpScenario> {
+    suite
+        .scenarios
+        .iter()
+        .filter(|scenario| scenario_id.is_none_or(|id| id == scenario.id))
+        .collect()
 }
 
 pub(crate) fn run_observed(
@@ -46,14 +67,20 @@ pub(crate) fn run_observed(
     evidence: &mut Evidence,
     progress: ScenarioProgress<'_>,
 ) -> SuiteOutcome {
+    let selected = selected_scenarios(suite, scenario_id);
+    let auth =
+        match auth::Context::prepare(suite, target, &selected, scenario_id.is_some(), evidence) {
+            Ok(auth) => auth,
+            Err(diagnostic) => {
+                return blocked_setup(&suite.id, &selected, diagnostic, evidence, progress);
+            }
+        };
     let mut cleanup = Cleanup::NotRequired;
-    let scenarios: Vec<_> = suite
-        .scenarios
-        .iter()
-        .filter(|scenario| scenario_id.is_none_or(|id| id == scenario.id))
+    let scenarios: Vec<_> = selected
+        .into_iter()
         .map(|scenario| {
             let started = Instant::now();
-            let outcome = run_scenario(&suite.id, scenario, target, evidence);
+            let outcome = run_scenario(&suite.id, scenario, &auth, evidence);
             fold_cleanup(&mut cleanup, &outcome);
             let result = outcome.safe(scenario, started.elapsed());
             progress(&result);
@@ -73,6 +100,55 @@ pub(crate) fn run_observed(
         scenarios,
         cleanup,
         diagnostic,
+    }
+}
+
+fn blocked_setup(
+    suite: &str,
+    selected: &[&HttpScenario],
+    diagnostic: Diagnostic,
+    evidence: &mut Evidence,
+    progress: ScenarioProgress<'_>,
+) -> SuiteOutcome {
+    let scenarios = selected
+        .iter()
+        .map(|scenario| {
+            for step in &scenario.steps {
+                let request = step.as_http();
+                repeat::not_run(
+                    evidence,
+                    StepKey::new(suite, &scenario.id, step.id()),
+                    replay_phase(request),
+                    request.and_then(|step| step.repeat.as_ref()),
+                );
+            }
+            if let Some(step) = &scenario.cleanup {
+                evidence.record(StepEvidence::not_run(
+                    StepKey::new(suite, &scenario.id, &step.id),
+                    Phase::Cleanup,
+                ));
+            }
+            let result = Outcome {
+                not_run: true,
+                ..Outcome::default()
+            }
+            .safe(scenario, Duration::ZERO);
+            progress(&result);
+            result
+        })
+        .collect();
+    SuiteOutcome {
+        scenarios,
+        cleanup: Cleanup::NotRequired,
+        diagnostic: Some(diagnostic),
+    }
+}
+
+fn replay_phase(step: Option<&Step>) -> Phase {
+    if step.is_some_and(|step| step.precondition) {
+        Phase::Setup
+    } else {
+        Phase::Replay
     }
 }
 
@@ -174,7 +250,7 @@ struct Observation {
 fn run_scenario<'a>(
     suite_id: &str,
     scenario: &'a HttpScenario,
-    target: &Url,
+    auth: &auth::Context<'_>,
     evidence: &mut Evidence,
 ) -> Outcome<'a> {
     let mut captured = Captures::new();
@@ -186,17 +262,10 @@ fn run_scenario<'a>(
     let mut lost_id = None;
     for step in &scenario.steps {
         let id = step.id();
-        let http = match step {
-            ScenarioStep::Http(step) => Some(step.as_ref()),
-            ScenarioStep::Socket(_) => None,
-        };
+        let http = step.as_http();
         let repeat = http.and_then(|step| step.repeat.as_ref().map(|repeat| (step, repeat)));
         let precondition = http.is_some_and(|step| step.precondition);
-        let phase = if precondition {
-            Phase::Setup
-        } else {
-            Phase::Replay
-        };
+        let phase = replay_phase(http);
         let key = StepKey::new(suite_id, &scenario.id, id);
         if outcome.replay.is_some() || outcome.not_run || runtime::is_cancelled() {
             if outcome.replay.is_none() && !outcome.not_run {
@@ -210,13 +279,12 @@ fn run_scenario<'a>(
             continue;
         }
         if let Some(request) = repeat {
-            outcome.replay = repeat::run(request, target, &captured, (key, phase), evidence)
+            outcome.replay = repeat::run(request, auth, &captured, (key, phase), evidence)
                 .map(|(issue, status)| (id, issue, status));
             continue;
         }
         let started = Instant::now();
-        let (result, payload) =
-            replay_step(step, target, &mut captured, &mut sockets, &mut lost_id);
+        let (result, payload) = replay_step(step, auth, &mut captured, &mut sockets, &mut lost_id);
         let status = classify(precondition, &result);
         evidence.record(step_evidence(
             key,
@@ -229,14 +297,16 @@ fn run_scenario<'a>(
             outcome.replay = Some((id, issue, status));
         }
     }
-    outcome.cleanup = cleanup(suite_id, scenario, target, &mut captured, evidence);
+    if !outcome.not_run {
+        outcome.cleanup = cleanup(suite_id, scenario, auth, &mut captured, evidence);
+    }
     note_lost_capture(&mut outcome, lost_id);
     outcome
 }
 
 fn replay_step<'a>(
     step: &'a ScenarioStep,
-    target: &Url,
+    auth: &auth::Context<'_>,
     captured: &mut Captures,
     sockets: &mut socket::Sessions<'a>,
     lost_id: &mut Option<&'a str>,
@@ -252,9 +322,9 @@ fn replay_step<'a>(
         ScenarioStep::Socket(step) => return sockets.run(step, captured),
     };
     let mut observation = Observation::default();
-    let result = execute(step, target, captured, &mut observation);
+    let result = execute(step, auth, captured, &mut observation);
     if let Some(capture) = &step.capture
-        && !step.direct
+        && !auth.direct
         && observation.attempted
         && !captured.contains_key(&capture.name)
     {
@@ -293,19 +363,19 @@ fn classify(precondition: bool, result: &Result<(), Issue>) -> StepStatus {
 fn cleanup<'a>(
     suite_id: &str,
     scenario: &'a HttpScenario,
-    target: &Url,
+    auth: &auth::Context<'_>,
     captured: &mut Captures,
     evidence: &mut Evidence,
 ) -> Option<Result<(), (&'a str, Issue)>> {
     let step = scenario.cleanup.as_ref()?;
     let key = StepKey::new(suite_id, &scenario.id, &step.id);
-    if endpoint(step, target, captured).is_none() {
+    if endpoint(step, auth.target, captured).is_none() {
         evidence.record(StepEvidence::not_run(key, Phase::Cleanup));
         return None;
     }
     let started = Instant::now();
     let mut observation = Observation::default();
-    let result = execute(step, target, captured, &mut observation).map_err(|mut issue| {
+    let result = execute(step, auth, captured, &mut observation).map_err(|mut issue| {
         issue.diagnostic = Diagnostic::CleanupFailed;
         issue
     });
@@ -351,39 +421,13 @@ fn step_evidence(
 }
 
 fn endpoint(step: &Step, target: &Url, captured: &Captures) -> Option<Url> {
-    let mut url = if let Some(url) = &step.url {
-        Url::parse(url).ok()?
-    } else {
-        let mut url = target.clone();
-        url.set_path(&request_path(step, target, captured)?);
-        url
-    };
-    if !step.query.is_empty() {
-        url.query_pairs_mut().extend_pairs(&step.query);
-    }
-    Some(url)
-}
-
-fn request_path(step: &Step, target: &Url, captured: &Captures) -> Option<String> {
-    let mut path = target.path().trim_end_matches('/').to_owned();
-    for segment in step.path[1..].split('/') {
-        path.push('/');
-        if let Some(name) = http::variable(segment) {
-            path.push_str(&capture_segment(captured.get(name)?)?);
-        } else {
-            path.push_str(segment);
-        }
-    }
-    Some(path)
-}
-
-fn capture_segment(value: &Value) -> Option<String> {
-    let id = match value {
-        Value::String(id) => id.clone(),
-        Value::Number(id) if id.is_u64() => id.to_string(),
-        _ => return None,
-    };
-    http::path_segment(&id).then_some(id)
+    resolve_endpoint(
+        target,
+        &step.path,
+        step.url.as_deref(),
+        &step.query,
+        captured,
+    )
 }
 
 fn safe_headers(headers: &HeaderMap) -> SafeHeaders {
@@ -395,14 +439,14 @@ fn safe_headers(headers: &HeaderMap) -> SafeHeaders {
 
 fn execute(
     step: &Step,
-    target: &Url,
+    auth: &auth::Context<'_>,
     captured: &mut Captures,
     observation: &mut Observation,
 ) -> Result<(), Issue> {
     let timeout = Duration::from_millis(step.timeout_ms);
     let result = match &step.poll {
-        Some(poll) => poll_until(step, target, captured, observation, poll),
-        None => execute_capturing(step, target, captured, observation, timeout),
+        Some(poll) => poll_until(step, auth, captured, observation, poll),
+        None => execute_capturing(step, auth, captured, observation, timeout),
     };
     result.map_err(|issue| precondition_issue(step, issue))
 }
@@ -416,12 +460,12 @@ fn precondition_issue(step: &Step, mut issue: Issue) -> Issue {
 
 fn execute_capturing(
     step: &Step,
-    target: &Url,
+    auth: &auth::Context<'_>,
     captured: &mut Captures,
     observation: &mut Observation,
     timeout: Duration,
 ) -> Result<(), Issue> {
-    let result = execute_inner(step, target, captured, observation, timeout);
+    let result = execute_inner(step, auth, captured, observation, timeout);
     if let (Some(capture), Some(value)) = (&step.capture, observation.capture.take()) {
         captured.insert(capture.name.clone(), value);
     }
@@ -430,7 +474,7 @@ fn execute_capturing(
 
 fn poll_until(
     step: &Step,
-    target: &Url,
+    auth: &auth::Context<'_>,
     captured: &mut Captures,
     observation: &mut Observation,
     poll: &http::Poll,
@@ -441,7 +485,7 @@ fn poll_until(
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         *observation = Observation::default();
-        let result = execute_capturing(step, target, captured, observation, timeout.min(remaining));
+        let result = execute_capturing(step, auth, captured, observation, timeout.min(remaining));
         if !result.as_ref().is_err_and(|issue| issue.compared.is_some()) {
             return result;
         }
@@ -467,24 +511,22 @@ fn wait_until(ready: Instant) {
 
 fn execute_inner(
     step: &Step,
-    target: &Url,
+    auth: &auth::Context<'_>,
     captured: &Captures,
     observation: &mut Observation,
     timeout: Duration,
 ) -> Result<(), Issue> {
-    let url = endpoint(step, target, captured).ok_or_else(Issue::transport)?;
-    let agent: Agent = Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .proxy(None)
-        .build()
-        .into();
-    let request = request(step, &url, captured)?;
+    let url = endpoint(step, auth.target, captured).ok_or_else(Issue::transport)?;
+    let mut request = request(step, &url, captured)?;
+    if let Some(bearer) = auth.bearer(step, &url).map_err(Issue::blocked)? {
+        request
+            .headers_mut()
+            .insert(header::AUTHORIZATION, bearer.clone());
+    }
     let headers = safe_headers(request.headers());
     let body_len = request.body().len();
     observation.attempted = true;
-    let mut response = agent.run(request).map_err(|_| Issue::transport())?;
+    let mut response = send(request, timeout)?;
     // A response confirms the exchange. A transport error does not prove a send.
     observation.request = Some(HttpRequest::observed(
         step.method.as_str(),
@@ -511,19 +553,13 @@ fn execute_inner(
     {
         return Ok(());
     }
-    let mut body = Vec::new();
-    response
-        .body_mut()
-        .as_reader()
-        .take(BODY_LIMIT + 1)
-        .read_to_end(&mut body)
-        .map_err(|_| Issue::transport())?;
+    let body = read_body(&mut response)?;
     let truncated = body.len() as u64 > BODY_LIMIT;
     observed.body = SafeValue::bytes(Some(body.len()), truncated);
     if truncated {
         return Err(Issue::transport());
     }
-    assert_body(step, &body, &mut observation.capture)
+    assert_body(step, auth.direct, &body, &mut observation.capture)
 }
 
 fn request(step: &Step, url: &Url, captures: &Captures) -> Result<Request<Vec<u8>>, Issue> {
@@ -561,7 +597,12 @@ fn request_body(step: &Step, captures: &Captures) -> Result<Vec<u8>, Issue> {
     serde_json::to_vec(&body).map_err(|_| Issue::transport())
 }
 
-fn assert_body(step: &Step, body: &[u8], capture_value: &mut Option<Value>) -> Result<(), Issue> {
+fn assert_body(
+    step: &Step,
+    direct: bool,
+    body: &[u8],
+    capture_value: &mut Option<Value>,
+) -> Result<(), Issue> {
     if let Some(expected) = &step.text {
         return if body == expected.as_bytes() {
             Ok(())
@@ -582,7 +623,7 @@ fn assert_body(step: &Step, body: &[u8], capture_value: &mut Option<Value>) -> R
     if let Some(capture) = &step.capture {
         let value = json
             .pointer(&capture.pointer)
-            .filter(|value| step.direct || capture_segment(value).is_some())
+            .filter(|value| direct || capture_segment(value).is_some())
             .ok_or_else(Issue::transport)?;
         *capture_value = Some(value.clone());
     }

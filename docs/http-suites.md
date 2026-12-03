@@ -58,6 +58,7 @@ Use a short `description` on each scenario and step. The string is optional for 
 | `id`, `method`, `status` | Required. Use a unique step ID, an HTTP method, and the expected response status. |
 | `path` or `url` | Append a path to `base_url`, or use an absolute HTTP(S) URL. Use `{capture}` as a path segment for a safe string or unsigned integer. `--url` overrides `base_url`, not absolute step URLs. |
 | `headers`, `query` | Lists of name/value pairs, for example `[["Accept","application/json"]]`. Repeated names are allowed. Do not commit credentials. |
+| `auth` | Select a [bearer identity](#bearer-authentication) for this step or cleanup request. Do not set `Authorization` or `Host` on the same request. |
 | `body`, `body_text`, `body_bytes` | One JSON value, text string, or array of bytes. JSON defaults to `application/json` unless you set the header. |
 | `capture`, `body_captures` | Read a JSON Pointer from a successful response. Insert earlier captures into existing JSON body fields by pointer. Captures are scenario-local. |
 | `text` or `json` | Assert exact response text or values at JSON Pointers. The empty pointer selects the whole response. A missing value does not match `null`. |
@@ -67,6 +68,56 @@ Use a short `description` on each scenario and step. The string is optional for 
 | `precondition` | Report an assertion mismatch as blocked rather than failed. |
 
 The runner follows scenario and step order. An optional scenario-level `cleanup` request runs after the scenario; it requires any captures it references. The report shows the last poll exchange. Checked response bodies are limited to 1 MiB. The client verifies TLS and does not follow redirects or use a proxy.
+
+## Bearer authentication
+
+Add an `authentication` array next to `scenarios` to define identities. An identity is the pair `(primitive, primitive_id)`, such as `(user, alice)` or `(client, billing)`. Matato does not interpret the primitive. Give each pair one token source:
+
+```json
+[
+  {
+    "primitive": "user",
+    "primitive_id": "alice",
+    "source": {"type": "env", "var": "MATATO_ALICE_TOKEN"}
+  },
+  {
+    "primitive": "client",
+    "primitive_id": "billing",
+    "source": {
+      "type": "endpoint",
+      "request": {
+        "method": "POST",
+        "url": "https://identity.example.test/token",
+        "status": 200,
+        "form": [
+          ["grant_type", "client_credentials"],
+          ["client_id", "billing-test"],
+          ["client_secret", {"env": "MATATO_BILLING_SECRET"}]
+        ]
+      },
+      "token_pointer": "/access_token"
+    }
+  }
+]
+```
+
+Set environment values before running Matato. An `env` source expects the raw token without a `Bearer` prefix. An `endpoint` source makes one request with an expected 2xx status and reads the token string at `token_pointer`. Use a fixed `path` relative to the effective base URL or an absolute `url`. You can also set `headers`, literal `query` pairs, and `timeout_ms`. Use one body format: JSON `body`, literal `body_text`, literal `body_bytes`, or URL-encoded `form`. Use `{"env":"VARIABLE_NAME"}` as a complete JSON body value, header value, or form value. Secrets are not substituted into URLs, query strings, or ordinary HTTP steps.
+
+Select an identity on each HTTP step or cleanup request that needs it:
+
+```json
+{
+  "id": "read-invoices",
+  "method": "GET",
+  "path": "/invoices",
+  "status": 200,
+  "auth": {"method": "bearer", "primitive": "client", "primitive_id": "billing"}
+}
+```
+
+Matato loads all declared identities before running a full suite. If you select one scenario inside a multi-scenario suite, it loads only the identities used by that scenario and its cleanup. A setup failure blocks that suite before any scenario or cleanup runs. Tokens stay in memory for the suite run. Matato does not share them across manifests or refresh them on `401`.
+
+A login URL may use a different origin. Matato only adds the bearer header on requests to the resolved suite origin (scheme, host, and port), including after a `--url` override. The override does not change absolute login or step URLs. Managed credentials and tokens require HTTPS, except for HTTP to a literal loopback address. Only use trusted manifests and targets. Managed bearer auth does not apply to WebSocket, browser, or verified HTTP tests. See [ADR 0004](adrs/0004-http-bearer-authentication.md) for the design.
 
 ## Response templates and repetition
 
