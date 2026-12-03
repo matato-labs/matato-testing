@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
+default = ["browser"]
 browser = ["dep:playwright-rs", "dep:tempfile", "dep:tokio", "dep:tracing"]
 
 [dependencies]
