@@ -10,7 +10,7 @@ fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_even
     events.set_nonblocking(true).unwrap();
     let project = Project::new(&http);
     fs::remove_file(project.path("fixture.json")).unwrap();
-    let suite = json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
+    let suite = json!({"kind":"http","id":"widget-check","base_url":project.url,
     "scenarios":[{"id":"publish-and-consume","description":"Receive the event for the published widget.\nCheck the job ID.\u{001b}[31m","steps":[
         {"id":"open","connection":"events","websocket":{"action":"connect",
             "url":format!("ws://{}/events",events.local_addr().unwrap()),
@@ -126,7 +126,7 @@ fn websocket_wait_fails_at_the_deadline_and_drops_the_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let project = Project::new(&listener);
-    let suite = json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
+    let suite = json!({"kind":"http","id":"widget-check","base_url":project.url,
     "scenarios":[{"id":"stream","steps":[
         {"id":"open","connection":"events","websocket":{"action":"connect",
             "url":format!("ws://{}/events",listener.local_addr().unwrap())}},

@@ -16,7 +16,6 @@ fn manifest() -> Value {
 fn existing_manifest(origin: &str) -> Value {
     let mut suite = manifest();
     suite.as_object_mut().unwrap().remove("fixture");
-    suite["version"] = json!(7);
     suite["origin"] = json!(origin);
     suite
 }
@@ -99,6 +98,15 @@ fn describes_saved_origin_and_rejects_rebinding_without_contacting_it() {
         output.contains("binding is invalid or does not match"),
         "{output}"
     );
+    let mut both_targets = suite.clone();
+    both_targets["fixture"] = json!(FIXTURE);
+    let mut no_target = suite;
+    no_target.as_object_mut().unwrap().remove("origin");
+    for invalid in [both_targets, no_target] {
+        save(root, &invalid);
+        assert!(result(describe(), 3).contains("invalid interactive browser manifest"));
+    }
+
     for origin in [
         "https://user:pass@matato-pi.example.invalid",
         "https://matato-pi.example.invalid/settings",

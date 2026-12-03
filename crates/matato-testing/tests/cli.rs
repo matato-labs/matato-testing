@@ -179,7 +179,7 @@ fn save_progress_suite(project: &Path, id: &str, http: &TcpListener, scenarios: 
     fs::write(
         manifest,
         serde_json::json!({
-            "version": 5, "kind": "http", "id": id, "scenarios": scenarios,
+            "kind": "http", "id": id, "scenarios": scenarios,
             "base_url": format!("http://{}", http.local_addr().unwrap())
         })
         .to_string(),

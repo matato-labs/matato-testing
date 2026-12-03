@@ -1,4 +1,4 @@
-//! Interactive replay shares the native driver and report pipeline with V4.
+//! Interactive and read-only replay share the native driver and report pipeline.
 mod actions;
 mod network;
 mod policy;

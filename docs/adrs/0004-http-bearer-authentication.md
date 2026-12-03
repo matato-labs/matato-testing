@@ -1,10 +1,10 @@
 # ADR 0004: Suite-scoped bearer authentication for HTTP tests
 
-Status: Implemented for direct HTTP V5 suites.
+Status: Implemented for direct HTTP suites.
 
 ## Decision and scope
 
-Add optional `authentication` to direct HTTP V5 manifests. Each entry defines how to obtain a bearer token for one identity, keyed by `(primitive, primitive_id)`. A primitive is a domain type such as `user`, `account`, or `client`. Matato does not interpret it. A step selects its identity explicitly. There is no default identity or inherited auth. A step without `auth` receives no automatic Authorization header.
+Add optional `authentication` to direct HTTP manifests. Each entry defines how to obtain a bearer token for one identity, keyed by `(primitive, primitive_id)`. A primitive is a domain type such as `user`, `account`, or `client`. Matato does not interpret it. A step selects its identity explicitly. There is no default identity or inherited auth. A step without `auth` receives no automatic Authorization header.
 
 Load tokens before the first selected scenario. Cache each token in memory for that suite execution, then drop the cache. Do not refresh, persist, or share tokens between suite manifests, including under `execute '*'`. Treat a failed login as a setup failure, not a test assertion. Keep browser login as a normal UI flow. Do not add managed auth to WebSocket steps, command suites, or the library-only verified HTTP format.
 
@@ -12,7 +12,7 @@ Load tokens before the first selected scenario. Cache each token in memory for t
 
 ```mermaid
 flowchart LR
-    A[execute suite ID, scenario ID, or wildcard] --> B[Load and validate HTTP V5 manifest]
+    A[execute suite ID, scenario ID, or wildcard] --> B[Load and validate direct HTTP manifest]
     B --> C[Resolve base URL and select scenarios]
     C --> D[Select identities for suite setup]
     E[describe] --> F[Read saved scenario and step descriptions only]
@@ -26,7 +26,6 @@ Example `suite.json`:
 
 ```json
 {
-  "version": 5,
   "kind": "http",
   "id": "account-access",
   "base_url": "https://api.example.test",

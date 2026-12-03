@@ -56,7 +56,6 @@ pub enum RuntimeProfile {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Suite {
-    pub version: u32,
     pub id: String,
     pub scenarios: Vec<Scenario>,
 }
@@ -105,18 +104,26 @@ pub(crate) fn project_root(root: &Path) -> Result<PathBuf, &'static str> {
 
 #[derive(Deserialize)]
 struct Header {
-    version: u32,
+    #[serde(default, rename = "version", deserialize_with = "reject_version")]
+    _version: (),
     id: String,
-    kind: Option<Kind>,
+    kind: Kind,
     scenarios: Option<Vec<serde_json::Value>>,
     recipe: Option<RecipeHeader>,
 }
 
 #[derive(Deserialize)]
 struct RecipeHeader {
+    #[serde(default, rename = "version", deserialize_with = "reject_version")]
+    _version: (),
     id: String,
-    version: u32,
     scenarios: Vec<serde_json::Value>,
+}
+
+fn reject_version<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "suite manifests and recipes do not use version",
+    ))
 }
 
 pub(crate) struct Identity {
@@ -126,7 +133,7 @@ pub(crate) struct Identity {
 }
 
 pub(crate) fn identity(bytes: &[u8], id: &str) -> Result<Identity, &'static str> {
-    let (version, kind, scenarios) = manifest_parts(bytes, id)?;
+    let (direct_http, kind, scenarios) = manifest_parts(bytes, id)?;
     let scenarios = scenarios
         .iter()
         .filter_map(|s| s.get("id")?.as_str())
@@ -136,31 +143,25 @@ pub(crate) fn identity(bytes: &[u8], id: &str) -> Result<Identity, &'static str>
     Ok(Identity {
         kind,
         scenarios,
-        direct_http: version == 5,
+        direct_http,
     })
 }
 
 fn manifest_parts(
     bytes: &[u8],
     id: &str,
-) -> Result<(u32, Kind, Vec<serde_json::Value>), &'static str> {
+) -> Result<(bool, Kind, Vec<serde_json::Value>), &'static str> {
     let h: Header = serde_json::from_slice(bytes).map_err(|_| "malformed suite manifest")?;
     if h.id != id {
         return Err("manifest ID does not match directory");
     }
-    let (kind, scenarios) = match (h.version, h.kind, h.recipe, h.scenarios) {
-        (5, Some(Kind::Http), None, Some(s)) => (Kind::Http, s),
-        (6 | 7, Some(Kind::InteractiveBrowser), None, Some(s)) => (Kind::InteractiveBrowser, s),
-        (4, Some(Kind::Browser), None, Some(s)) => (Kind::Browser, s),
-        (4, Some(kind @ (Kind::Command | Kind::Http)), Some(r), None) => {
-            if r.id != id || r.version != if kind == Kind::Command { 1 } else { 2 } {
-                return Err("unsupported suite recipe");
-            }
-            (kind, r.scenarios)
-        }
+    let (direct_http, scenarios) = match (h.kind, h.recipe, h.scenarios) {
+        (Kind::Http, None, Some(s)) => (true, s),
+        (Kind::InteractiveBrowser | Kind::Browser, None, Some(s)) => (false, s),
+        (Kind::Command | Kind::Http, Some(r), None) if r.id == id => (false, r.scenarios),
         _ => return Err("unsupported suite manifest"),
     };
-    Ok((h.version, kind, scenarios))
+    Ok((direct_http, h.kind, scenarios))
 }
 
 pub enum Selector {

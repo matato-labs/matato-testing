@@ -23,7 +23,6 @@ fn validate_command(
     let plan_path = format!("{}/plan.md", suite_dir(suite_id));
     let mut covered = BTreeSet::from([PROJECT.into(), plan_path.clone()]);
     check_version("project", project.version)?;
-    check_version("suite", suite.version)?;
     if suite.id != suite_id {
         return Err(format!(
             "suite ID {:?} must match directory {suite_id:?}",
@@ -238,9 +237,9 @@ pub(super) fn manifest(root: &Path, id: &str) -> Result<(Vec<u8>, Layout), &'sta
         .bytes(&format!("{}/suite.json", layout.directory(id)))
         .map_err(|_| invalid)?;
     if layout == Layout::Scenario {
-        let (version, _, scenarios) = manifest_parts(&bytes, id)?;
-        if version != 5 || scenarios.len() != 1 || scenarios[0]["id"].as_str() != Some(id) {
-            return Err("scenario directory requires one matching version-5 HTTP scenario");
+        let (direct_http, _, scenarios) = manifest_parts(&bytes, id)?;
+        if !direct_http || scenarios.len() != 1 || scenarios[0]["id"].as_str() != Some(id) {
+            return Err("scenario directory requires one matching direct HTTP scenario");
         }
     }
     Ok((bytes, layout))
@@ -282,7 +281,6 @@ pub(crate) fn saved_identity(root: &Path, id: &str) -> Result<Identity, &'static
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope<T> {
-    version: u32,
     id: String,
     kind: Kind,
     recipe: T,
@@ -291,7 +289,7 @@ struct Envelope<T> {
 fn recipe<T: DeserializeOwned>(bytes: &[u8], kind: Kind, id: &str) -> Result<T, &'static str> {
     let invalid = "invalid suite recipe";
     let envelope: Envelope<T> = serde_json::from_slice(bytes).map_err(|_| invalid)?;
-    if envelope.version != 4 || envelope.kind != kind || envelope.id != id {
+    if envelope.kind != kind || envelope.id != id {
         return Err(invalid);
     }
     Ok(envelope.recipe)

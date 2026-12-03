@@ -42,7 +42,7 @@ fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
     let listener = loopback();
     let project = Project::new(&listener);
     fs::remove_file(project.path("fixture.json")).unwrap();
-    let suite = json!({"version":5,"kind":"http","id":"publish-and-poll","base_url":project.url,
+    let suite = json!({"kind":"http","id":"publish-and-poll","base_url":project.url,
     "authentication":[
         {"primitive":"user","primitive_id":"operator","source":{"type":"endpoint","request":{
             "method":"POST","path":"/login","status":201,
@@ -177,7 +177,7 @@ fn endpoint_token_is_shared_across_scenarios_but_selection_only_loads_its_identi
             "form":[["grant_type","client_credentials"],["client_secret",{"env":"MATATO_OAUTH_SECRET"}]]
         }),
     );
-    let suite = json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
+    let suite = json!({"kind":"http","id":"widget-check","base_url":project.url,
         "authentication":[login,
             env_identity("account", "cleanup", "MATATO_CLEANUP_TOKEN"),
             env_identity("user", "owner", "MATATO_OWNER_TOKEN")],
@@ -240,7 +240,7 @@ fn endpoint_token_is_shared_across_scenarios_but_selection_only_loads_its_identi
 fn bad_suite_setup_skips_steps_and_cleanup_while_other_suites_run() {
     let listener = loopback();
     let project = Project::new(&listener);
-    let suite = json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
+    let suite = json!({"kind":"http","id":"widget-check","base_url":project.url,
         "authentication":[
             login_identity("user", "first", json!({"method":"POST","path":"/login","status":200})),
             env_identity("user", "missing", "MATATO_UNSET_TEST_TOKEN")
@@ -252,7 +252,7 @@ fn bad_suite_setup_skips_steps_and_cleanup_while_other_suites_run() {
     save_suite(&project, &suite);
     save_scenario(
         &project,
-        &json!({"version":5,"kind":"http","id":"z-health","base_url":project.url,
+        &json!({"kind":"http","id":"z-health","base_url":project.url,
             "scenarios":[{"id":"z-health","steps":[{"id":"check","method":"GET","path":"/health","status":200}]}]
         }),
     );
@@ -294,7 +294,7 @@ fn cancelling_an_inflight_login_reports_cancellation_without_replay() {
     let project = Project::new(&listener);
     save_suite(
         &project,
-        &json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
+        &json!({"kind":"http","id":"widget-check","base_url":project.url,
             "authentication":[login_identity("user", "operator", json!({
                 "method":"POST","path":"/login","status":200,"timeout_ms":1000
             }))],
@@ -339,7 +339,7 @@ fn login_redirects_and_invalid_tokens_block_without_bearer_traffic() {
     let project = Project::new(&app);
     save_suite(
         &project,
-        &json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
+        &json!({"kind":"http","id":"widget-check","base_url":project.url,
             "authentication":[login_identity("user", "operator", json!({"method":"POST",
                 "url":format!("http://{}/token",login.local_addr().unwrap()),"status":200}))],
             "scenarios":[{"id":"work","steps":[read_step("read", "/work", auth("user", "operator"))]}]
@@ -379,7 +379,7 @@ fn an_absolute_bearer_request_cannot_send_to_the_old_origin_after_override() {
     let project = Project::new(&original);
     save_suite(
         &project,
-        &json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
+        &json!({"kind":"http","id":"widget-check","base_url":project.url,
             "authentication":[login_identity("user", "operator", json!({"method":"POST","path":"/login","status":200}))],
             "scenarios":[{"id":"work","steps":[{"id":"read","method":"GET","status":200,
                  "url":format!("{}private",project.url),"auth":auth("user", "operator")}]}]

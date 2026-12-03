@@ -24,7 +24,6 @@ pub enum Target {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    version: u32,
     #[serde(rename = "kind")]
     _kind: Kind,
     id: String,
@@ -89,9 +88,9 @@ impl Suite {
     pub(super) fn parse(bytes: &[u8], id: &str) -> Result<Self, &'static str> {
         let invalid = "invalid interactive browser manifest";
         let wire: Manifest = serde_json::from_slice(bytes).map_err(|_| invalid)?;
-        let target = match (wire.version, wire.fixture, wire.origin) {
-            (6, Some(fixture), None) if valid_id(&fixture) => Target::Managed(fixture),
-            (7, None, Some(origin)) => Target::Existing(existing_origin(&origin).ok_or(invalid)?),
+        let target = match (wire.fixture, wire.origin) {
+            (Some(fixture), None) if valid_id(&fixture) => Target::Managed(fixture),
+            (None, Some(origin)) => Target::Existing(existing_origin(&origin).ok_or(invalid)?),
             _ => return Err(invalid),
         };
         if wire.id != id || !valid_id(id) || !(1..=16).contains(&wire.scenarios.len()) {
