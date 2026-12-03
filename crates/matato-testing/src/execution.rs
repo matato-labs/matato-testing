@@ -58,7 +58,7 @@ impl Execution {
         self.schedule(|selection, wildcard| {
             selection
                 .iter()
-                .map(|item| self.run_row(item, wildcard, &mut dispatch))
+                .map(|item| self.run_row(item, wildcard, false, &mut dispatch))
                 .collect()
         })
     }
@@ -76,7 +76,7 @@ impl Execution {
                     let mut local = Evidence::transient(&self.run_id);
                     // Give each managed lifecycle a different ownership ID.
                     let runtime_id = contract::nonce()?;
-                    let row = self.run_row(item, wildcard, |suite, _| {
+                    let row = self.run_row(item, wildcard, true, |suite, _| {
                         dispatch(suite, &runtime_id, &mut local, progress)
                     })?;
                     Ok((row, local))
@@ -141,10 +141,11 @@ impl Execution {
         &self,
         item: &'a Selection,
         wildcard: bool,
+        parallel: bool,
         dispatch: impl FnOnce(Resolved, &str) -> Observed<T>,
     ) -> Result<Row<'a, T>, &'static str> {
         let started = Instant::now();
-        let disposition = self.run_selected(item, wildcard, dispatch)?;
+        let disposition = self.run_selected(item, wildcard, parallel, dispatch)?;
         let elapsed = match &disposition {
             Disposition::NotRun | Disposition::Excluded(_) => None,
             _ => Some(started.elapsed()),
@@ -160,6 +161,7 @@ impl Execution {
         &self,
         item: &Selection,
         wildcard: bool,
+        parallel: bool,
         dispatch: impl FnOnce(Resolved, &str) -> Observed<T>,
     ) -> Result<Disposition<T>, &'static str> {
         if runtime::is_cancelled() {
@@ -169,16 +171,8 @@ impl Execution {
             Ok(identity) => identity,
             Err(error) => return Ok(Disposition::Blocked(error)),
         };
-        if wildcard && !identity.direct_http && !self.bindings.supplied(identity.kind) {
-            let reason = match identity.kind {
-                contract::Kind::Command => "excluded: command suite requires --profile",
-                contract::Kind::Http => "excluded: HTTP suite requires --url",
-                contract::Kind::Browser => "excluded: browser suite requires --url and --fixture",
-            };
-            return Ok(Disposition::Excluded(reason));
-        }
-        if !wildcard && self.bindings.unused(identity.kind) {
-            return Err("unused binding option for selected suite");
+        if let Some(disposition) = self.selection_gate(identity, wildcard, parallel)? {
+            return Ok(disposition);
         }
         let mut suite = match contract::preflight(&self.root, &item.suite, &self.bindings) {
             Ok(suite) => suite,
@@ -196,7 +190,40 @@ impl Execution {
         }
         Ok(Disposition::Observed(dispatch(suite, &self.run_id)))
     }
+
+    fn selection_gate<T>(
+        &self,
+        identity: contract::Identity,
+        wildcard: bool,
+        parallel: bool,
+    ) -> Result<Option<Disposition<T>>, &'static str> {
+        if identity.kind == contract::Kind::InteractiveBrowser {
+            if wildcard {
+                return Ok(Some(Disposition::Excluded(EXPLICIT_BROWSER)));
+            }
+            if parallel {
+                return Ok(Some(Disposition::Blocked(
+                    "interactive browser requires sequential mode",
+                )));
+            }
+        }
+        if wildcard && !identity.direct_http && !self.bindings.supplied(identity.kind) {
+            let reason = match identity.kind {
+                contract::Kind::Command => "excluded: command suite requires --profile",
+                contract::Kind::Http => "excluded: HTTP suite requires --url",
+                contract::Kind::Browser => "excluded: browser suite requires --url and --fixture",
+                contract::Kind::InteractiveBrowser => unreachable!(),
+            };
+            return Ok(Some(Disposition::Excluded(reason)));
+        }
+        if !wildcard && self.bindings.unused(identity.kind) {
+            return Err("unused binding option for selected suite");
+        }
+        Ok(None)
+    }
 }
+
+const EXPLICIT_BROWSER: &str = "interactive browser requires explicit selection";
 
 // Only normal replay uses parallel workers. Its evidence has no attachment storage.
 fn merge_evidence(evidence: &mut Evidence, local: Evidence) {
@@ -220,6 +247,10 @@ fn retain_scenario(suite: &mut Resolved, id: &str) -> bool {
             !suite.scenarios.is_empty()
         }
         Resolved::Browser(suite, _) => {
+            suite.scenarios.retain(|scenario| scenario.id == id);
+            !suite.scenarios.is_empty()
+        }
+        Resolved::InteractiveBrowser(suite) => {
             suite.scenarios.retain(|scenario| scenario.id == id);
             !suite.scenarios.is_empty()
         }
@@ -363,6 +394,7 @@ fn candidate_coverage(suite: &Resolved) -> (&str, usize, bool) {
             suite.scenarios.iter().any(|s| s.cleanup.is_some()),
         ),
         Resolved::Browser(suite, _) => (&suite.id, suite.scenarios.len(), true),
+        Resolved::InteractiveBrowser(suite) => (&suite.id, suite.scenarios.len(), true),
         Resolved::Command(suite) => (&suite.suite.id, suite.suite.scenarios.len(), true),
     }
 }
@@ -461,7 +493,9 @@ fn safe_diagnostic(error: &'static str) -> Diagnostic {
         | "invalid HTTP base URL"
         | "invalid browser origin"
         | "invalid browser fixture ID"
-        | "browser binding does not match fixture manifest" => Diagnostic::BindingMismatch,
+        | "browser binding does not match fixture manifest"
+        | "interactive browser fixture does not match manifest" => Diagnostic::BindingMismatch,
+        "interactive browser requires sequential mode" => Diagnostic::SequentialRequired,
         _ if error.contains("requires --") => Diagnostic::MissingBinding,
         _ => Diagnostic::InvalidManifest,
     }
@@ -489,9 +523,13 @@ fn suite_row(row: Row<'_, (BindingLabel, SuiteOutcome)>) -> SuiteRow {
             result.scenarios = outcome.scenarios;
         }
         Disposition::Blocked(error) => result.diagnostic = Some(safe_diagnostic(error)),
-        Disposition::Excluded(_) => {
+        Disposition::Excluded(reason) => {
             result.verdict = None;
-            result.diagnostic = Some(Diagnostic::ExcludedNoBinding);
+            result.diagnostic = Some(if reason == EXPLICIT_BROWSER {
+                Diagnostic::ExplicitSelectionRequired
+            } else {
+                Diagnostic::ExcludedNoBinding
+            });
         }
         Disposition::NotRun => result.diagnostic = Some(Diagnostic::Cancelled),
     }

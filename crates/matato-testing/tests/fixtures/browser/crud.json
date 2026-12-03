@@ -1,0 +1,36 @@
+{
+  "version": 6,
+  "kind": "interactive_browser",
+  "id": "widgets",
+  "fixture": "widget-fixture",
+  "scenarios": [{
+    "id": "widget-crud",
+    "description": "Create, update, and delete a synthetic widget. Read it again from fresh browser storage.",
+    "steps": [
+      {"id":"home","action":"navigate","path":"/"},
+      {"id":"url","action":"assert_url","path":"/"},
+      {"id":"ready","action":"assert_text","selector":{"test_id":"status"},"text":"Loaded"},
+      {"id":"initially-absent","action":"assert_absent","selector":{"test_id":"saved"}},
+      {"id":"name","action":"fill","selector":{"role":"textbox","name":"Widget name"},"value":"Synthetic Alpha"},
+      {"id":"kind","action":"select","selector":{"role":"combobox","name":"Kind"},"value":"special"},
+      {"id":"enable","action":"check","selector":{"role":"checkbox","name":"Enabled"}},
+      {"id":"create","action":"click","selector":{"role":"button","name":"Create"}},
+      {"id":"created","action":"assert_text","selector":{"test_id":"status"},"text":"Created"},
+      {"id":"created-row","action":"assert_text","selector":{"test_id":"saved"},"text":"Synthetic Alpha / special / true"},
+      {"id":"new-name","action":"fill","selector":{"role":"textbox","name":"Widget name"},"value":"Synthetic Beta"},
+      {"id":"disable","action":"uncheck","selector":{"role":"checkbox","name":"Enabled"}},
+      {"id":"update","action":"click","selector":{"role":"button","name":"Update"}},
+      {"id":"updated","action":"assert_text","selector":{"test_id":"status"},"text":"Updated"},
+      {"id":"new-session","action":"fresh_context","path":"/","description":"Discard all client state before reading the saved widget."},
+      {"id":"fresh-storage","action":"assert_text","selector":{"test_id":"session"},"text":"Fresh session"},
+      {"id":"saved-visible","action":"assert_visible","selector":{"test_id":"saved"}},
+      {"id":"persisted-row","action":"assert_text","selector":{"test_id":"saved"},"text":"Synthetic Beta / special / false"},
+      {"id":"persisted-value","action":"assert_value","selector":{"role":"textbox","name":"Widget name"},"value":"Synthetic Beta"},
+      {"id":"delete","action":"click","selector":{"role":"button","name":"Delete"}},
+      {"id":"deleted","action":"assert_text","selector":{"test_id":"status"},"text":"Deleted"},
+      {"id":"reload","action":"reload"},
+      {"id":"reloaded","action":"assert_text","selector":{"test_id":"status"},"text":"Loaded"},
+      {"id":"deleted-row","action":"assert_absent","selector":{"test_id":"saved"}}
+    ]
+  }]
+}

@@ -19,7 +19,7 @@ const STDERR_LIMIT: usize = 65_536;
 
 type Pid = libc::pid_t;
 
-pub(super) fn install_ctrl_c_handler() -> Result<(), String> {
+pub(super) fn install_cancel_handler(signal: libc::c_int) -> Result<(), String> {
     extern "C" fn cancel(_: libc::c_int) {
         CANCELLED.store(true, Relaxed);
     }
@@ -30,9 +30,9 @@ pub(super) fn install_ctrl_c_handler() -> Result<(), String> {
         action.sa_sigaction = cancel as *const () as libc::sighandler_t;
         action.sa_flags = libc::SA_RESTART;
         libc::sigemptyset(&mut action.sa_mask);
-        libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut())
+        libc::sigaction(signal, &action, std::ptr::null_mut())
     };
-    cvt(result).map_err(|e| format!("install Ctrl+C handler: {e}"))
+    cvt(result).map_err(|e| format!("install cancellation handler: {e}"))
 }
 
 pub(super) fn execute(

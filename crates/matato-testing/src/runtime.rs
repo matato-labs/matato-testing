@@ -60,9 +60,18 @@ pub fn install_ctrl_c_handler() -> Result<(), String> {
         use std::sync::OnceLock;
         static INSTALL: OnceLock<Result<(), String>> = OnceLock::new();
         INSTALL
-            .get_or_init(platform::install_ctrl_c_handler)
+            .get_or_init(|| platform::install_cancel_handler(libc::SIGINT))
             .clone()
     }
+    #[cfg(not(target_os = "linux"))]
+    Err(platform::UNSUPPORTED.into())
+}
+
+#[cfg(feature = "browser")]
+pub(crate) fn install_interactive_handlers() -> Result<(), String> {
+    install_ctrl_c_handler()?;
+    #[cfg(target_os = "linux")]
+    return platform::install_cancel_handler(libc::SIGTERM);
     #[cfg(not(target_os = "linux"))]
     Err(platform::UNSUPPORTED.into())
 }
@@ -113,6 +122,16 @@ pub(crate) fn command_payload(observation: Option<CommandEvidence>) -> StepPaylo
 struct LifecycleEvidence<'a> {
     suite_id: &'a str,
     sink: &'a mut Evidence,
+    scenario: Option<&'a str>,
+}
+
+impl LifecycleEvidence<'_> {
+    fn key(&self, phase: &str) -> StepKey {
+        let step = self
+            .scenario
+            .map_or_else(|| phase.into(), |id| format!("{id}.{phase}"));
+        StepKey::new(self.suite_id, "runtime", &step)
+    }
 }
 
 pub struct Runtime<'a> {
@@ -146,10 +165,20 @@ impl<'a> Runtime<'a> {
         suite_id: &str,
         evidence: &mut Evidence,
     ) -> Result<(), Diagnostic> {
+        self.prepare_observed(suite_id, None, evidence)
+    }
+
+    pub(crate) fn prepare_observed(
+        &mut self,
+        suite_id: &str,
+        scenario: Option<&str>,
+        evidence: &mut Evidence,
+    ) -> Result<(), Diagnostic> {
         self.quiet = true;
         self.prepare_inner(Some(LifecycleEvidence {
             suite_id,
             sink: evidence,
+            scenario,
         }))
         .map_err(|_| command_diagnostic(true, Diagnostic::SetupFailed))
     }
@@ -171,7 +200,7 @@ impl<'a> Runtime<'a> {
         if let Err(error) = self.lifecycle("start", start, target, true, evidence.as_mut()) {
             if let Some(evidence) = evidence {
                 evidence.sink.record(StepEvidence::not_run(
-                    StepKey::new(evidence.suite_id, "runtime", "readiness"),
+                    evidence.key("readiness"),
                     Phase::Setup,
                 ));
             }
@@ -222,7 +251,7 @@ impl<'a> Runtime<'a> {
                 Diagnostic::CleanupFailed
             };
             evidence.sink.record(StepEvidence {
-                key: StepKey::new(evidence.suite_id, "runtime", phase),
+                key: evidence.key(phase),
                 phase: if cancellable {
                     Phase::Setup
                 } else {
@@ -277,14 +306,24 @@ impl<'a> Runtime<'a> {
 
     /// Finish managed cleanup, ignoring cancellation as in `finish`.
     pub fn finish_with_evidence(
+        self,
+        suite_id: &str,
+        evidence: &mut Evidence,
+    ) -> Result<(), Diagnostic> {
+        self.finish_observed(suite_id, None, evidence)
+    }
+
+    pub(crate) fn finish_observed(
         mut self,
         suite_id: &str,
+        scenario: Option<&str>,
         evidence: &mut Evidence,
     ) -> Result<(), Diagnostic> {
         self.quiet = true;
         self.stop(Some(LifecycleEvidence {
             suite_id,
             sink: evidence,
+            scenario,
         }))
         .map_err(|_| Diagnostic::CleanupFailed)
     }
