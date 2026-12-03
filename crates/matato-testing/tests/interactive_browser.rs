@@ -13,6 +13,14 @@ fn manifest() -> Value {
     serde_json::from_str(include_str!("fixtures/browser/crud.json")).unwrap()
 }
 
+fn existing_manifest(origin: &str) -> Value {
+    let mut suite = manifest();
+    suite.as_object_mut().unwrap().remove("fixture");
+    suite["version"] = json!(7);
+    suite["origin"] = json!(origin);
+    suite
+}
+
 fn save(root: &Path, suite: &Value) {
     let path = root.join(MANIFEST);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -68,6 +76,39 @@ fn describes_interactive_suites_without_target_and_rejects_unsupported_steps() {
     );
 }
 
+#[test]
+fn describes_saved_origin_and_rejects_rebinding_without_contacting_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let describe = || cli(root).args(["describe", SCENARIO]).output().unwrap();
+    let suite = existing_manifest("https://matato-pi.example.invalid");
+    save(root, &suite);
+    let output = result(describe(), 0);
+    assert!(output.contains("Saved browser origin: https://matato-pi.example.invalid/"));
+    assert!(!output.contains("Synthetic Alpha"));
+    assert!(!root.join(".matato-testing/results").exists());
+
+    let output = result(
+        cli(root)
+            .args(["execute", SCENARIO, "--fixture", FIXTURE])
+            .output()
+            .unwrap(),
+        2,
+    );
+    assert!(
+        output.contains("binding is invalid or does not match"),
+        "{output}"
+    );
+    for origin in [
+        "https://user:pass@matato-pi.example.invalid",
+        "https://matato-pi.example.invalid/settings",
+        "http://matato-pi.example.invalid",
+    ] {
+        save(root, &existing_manifest(origin));
+        assert!(result(describe(), 3).contains("invalid interactive browser manifest"));
+    }
+}
+
 #[cfg(all(feature = "browser", target_os = "linux"))]
 mod native {
     use super::*;
@@ -78,6 +119,15 @@ mod native {
         thread,
         time::{Duration, Instant},
     };
+
+    struct ExistingApp(Child);
+
+    impl Drop for ExistingApp {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
 
     struct Project {
         dir: tempfile::TempDir,
@@ -94,6 +144,29 @@ mod native {
             fs::write(&entry, include_bytes!("fixtures/browser/crud.py")).unwrap();
             fs::set_permissions(entry, fs::Permissions::from_mode(0o700)).unwrap();
             Self { dir, origin }
+        }
+
+        fn existing_app(&self, other: &TcpListener) -> ExistingApp {
+            let mut app = ExistingApp(
+                Command::new(self.dir.path().join("crud.py"))
+                    .current_dir(self.dir.path())
+                    .env_clear()
+                    .env("MATATO_TARGET", &self.origin)
+                    .env("MATATO_RUN_ID", "existing")
+                    .env(
+                        "OTHER_TEST_ORIGIN",
+                        format!("http://{}", other.local_addr().unwrap()),
+                    )
+                    .arg("serve-existing")
+                    .spawn()
+                    .unwrap(),
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !self.dir.path().join("audit").exists() {
+                assert!(Instant::now() < deadline && app.0.try_wait().unwrap().is_none());
+                thread::sleep(Duration::from_millis(20));
+            }
+            app
         }
 
         fn policy(&self, stop: &str) {
@@ -151,6 +224,76 @@ mod native {
                     .starts_with("owned-")
             }));
         }
+    }
+
+    #[test]
+    #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
+    fn replays_saved_origin_without_managing_or_rebinding_the_app() {
+        let project = Project::new();
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        other.set_nonblocking(true).unwrap();
+        let mut app = project.existing_app(&other);
+        let root = project.dir.path();
+        let mut suite = existing_manifest(&project.origin.replace("127.0.0.1", "localhost"));
+        suite["scenarios"][0]["steps"].as_array_mut().unwrap().extend([
+            json!({"id":"show-saved","action":"click","selector":{"role":"button","name":"Open saved view"}}),
+            json!({"id":"saved-view","action":"assert_text","selector":{"test_id":"status"},"text":"Saved view loaded"}),
+            json!({"id":"selected-url","action":"assert_url","path":"/saved/row-1?view=saved"}),
+        ]);
+        save(root, &suite);
+        let execute = |code| {
+            result(
+                cli(root)
+                    .args(["execute", SCENARIO, "--verbose"])
+                    .output()
+                    .unwrap(),
+                code,
+            )
+        };
+        let report = execute(0);
+        assert!(
+            report.contains("persisted-value (replay): pass"),
+            "{report}"
+        );
+        assert!(report.contains("selected-url (replay): pass"), "{report}");
+        let audit = fs::read_to_string(root.join("audit")).unwrap();
+        assert!(
+            audit.contains("SAVED_VIEW") && !audit.contains("SOCKET"),
+            "{audit}"
+        );
+        assert!(!report.contains(&project.origin) && !report.contains("Synthetic Alpha"));
+        assert!(!report.contains("fixture-proof") && !report.contains(".stop (cleanup)"));
+        assert!(report.contains("browser-cleanup (cleanup): pass"));
+
+        let steps = suite["scenarios"][0]["steps"].as_array_mut().unwrap();
+        steps.truncate(9);
+        steps[8]["text"] = json!("wrong");
+        steps[8]["timeout_ms"] = json!(500);
+        save(root, &suite);
+        assert!(execute(1).contains("assertion mismatch"));
+        let row: Value =
+            serde_json::from_slice(&fs::read(root.join("owned-existing/row.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            row["name"], "Synthetic Alpha",
+            "runner must not reset app data"
+        );
+
+        suite["scenarios"][0]["steps"] = json!([
+            {"id":"home","action":"navigate","path":"/"},
+            {"id":"other","action":"click","selector":{"role":"link","name":"Other site"}},
+            {"id":"still-home","action":"assert_url","path":"/"},
+        ]);
+        save(root, &suite);
+        assert!(execute(2).contains("outside saved browser origin"));
+        assert_eq!(
+            other.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert!(
+            app.0.try_wait().unwrap().is_none(),
+            "runner must not stop app"
+        );
     }
 
     #[test]

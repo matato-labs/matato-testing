@@ -455,12 +455,17 @@ pub(crate) fn preflight(
     }
     if h.kind == Kind::InteractiveBrowser {
         let suite = super::interactive::Suite::parse(&bytes, id)?;
-        let fixture = bindings
-            .fixture
-            .as_deref()
-            .ok_or("interactive browser suite requires --fixture")?;
-        if fixture != suite.fixture {
-            return Err("interactive browser fixture does not match manifest");
+        match (&suite.target, bindings.fixture.as_deref()) {
+            (super::interactive::Target::Managed(_), None) => {
+                return Err("interactive browser suite requires --fixture");
+            }
+            (super::interactive::Target::Managed(expected), Some(actual)) if expected != actual => {
+                return Err("interactive browser fixture does not match manifest");
+            }
+            (super::interactive::Target::Existing(_), Some(_)) => {
+                return Err("unused binding option for selected suite");
+            }
+            _ => (),
         }
         return Ok(Resolved::InteractiveBrowser(suite));
     }

@@ -120,6 +120,7 @@ pub enum BindingLabel {
     Profile(SafeLabel),
     Http,
     BrowserFixture(SafeLabel),
+    BrowserOrigin,
 }
 
 #[derive(Clone, Debug)]
@@ -311,6 +312,7 @@ fn suite_line(suite: &SuiteRow, markdown: bool) -> String {
     let binding = match &suite.binding {
         Some(BindingLabel::Profile(id)) => format!("profile {}", display_label(id, markdown)),
         Some(BindingLabel::Http) => "HTTP target".into(),
+        Some(BindingLabel::BrowserOrigin) => "saved browser origin".into(),
         Some(BindingLabel::BrowserFixture(id)) => {
             format!("browser fixture {}", display_label(id, markdown))
         }

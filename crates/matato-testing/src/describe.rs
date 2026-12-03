@@ -7,6 +7,9 @@ use std::{fmt::Write, path::Path};
 pub fn run(root: &Path, id: &str) -> Result<String, &'static str> {
     let review = review::read(root, id)?;
     let mut output = format!("Suite: {}\n", SafeLabel::id(&review.suite).as_str());
+    if let Some(origin) = review.origin {
+        let _ = writeln!(output, "Saved browser origin: {origin}");
+    }
     for scenario in &review.scenarios {
         let title = SafeLabel::id(&scenario.id);
         let description = plain(scenario.description.as_deref(), "No description.");

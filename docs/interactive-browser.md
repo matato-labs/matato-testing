@@ -1,6 +1,43 @@
-# Interactive browser suites (V6)
+# Interactive browser suites
 
-Save a declarative suite at `.matato-testing/suites/<suite-id>/suite.json`. Use `version: 6`, `kind: "interactive_browser"`, the matching suite `id`, and the operator's `fixture` ID. Each scenario has an `id`, optional `description`, and ordered `steps`. The suite does not contain a URL, executable code, setup commands, or credentials. See the [synthetic CRUD manifest](../crates/matato-testing/tests/fixtures/browser/crud.json) for a complete example.
+Save a declarative `suite.json` at `.matato-testing/suites/<suite-id>/suite.json`. Set `kind: "interactive_browser"` and make the suite `id` match the directory name. Each scenario has an `id`, optional `description`, and ordered `steps`. No version accepts executable code or credentials in the suite.
+
+## Use an existing instance (V7)
+
+Set `version: 7` and save the exact instance origin in `origin`:
+
+```json
+{
+  "version": 7,
+  "kind": "interactive_browser",
+  "id": "bot-settings",
+  "origin": "http://localhost:18765",
+  "scenarios": [{
+    "id": "bot-settings-open",
+    "steps": [
+      {"id":"open","action":"navigate","path":"/agents"},
+      {"id":"ready","action":"assert_visible","selector":{"role":"heading","name":"Bot settings"}}
+    ]
+  }]
+}
+```
+
+Use HTTP for loopback (`localhost`, an IPv4 loopback address, or `[::1]`). `localhost` over HTTP connects to `127.0.0.1`; use `[::1]` for an IPv6-only listener. Use HTTPS with a trusted certificate for a remote instance. An origin has no credentials, subpath, query string, or fragment. Do not pass `--url`, `--profile`, or `--fixture`.
+
+```sh
+matato-testing describe bot-settings
+matato-testing execute bot-settings --verbose
+```
+
+The runner uses the saved origin and does not start, stop, or reset the app. It requires the same [browser provision](cli.md#optional-browser-adapter) as V6, but no fixture policy. Run only trusted suites against instances you control. The app can make real writes on that origin, including requests it starts automatically. Use test data and declare UI actions that remove what the suite creates. If a failure stops replay before those steps, the data can remain.
+
+Direct replay uses the same isolated Chromium and bounded HTTP gateway as managed replay. It allows up to 128 requests or socket attempts, with same-origin GET and POST, PUT, PATCH or DELETE requests. Reads can use query strings; writes cannot. Redirects, credentials, cookies, downloads, popups and upstream WebSocket traffic are not supported. Same-origin sockets close locally, so this mode does not test live updates. Do not use it to test login or authenticated sessions.
+
+## Use a managed fixture (V6)
+
+Set `version: 6` and the operator's `fixture` ID instead of an origin. See the [synthetic CRUD manifest](../crates/matato-testing/tests/fixtures/browser/crud.json) and the [operator policy](#operator-fixture-policy).
+
+## Steps in either format
 
 Each step has an `id`, `action`, optional `description`, and optional `timeout_ms` (1–30000; default 5000). A suite contains up to 16 scenarios. Each scenario contains 1–64 steps, starts with `navigate`, and includes at least one assertion.
 
@@ -50,7 +87,7 @@ Interactive replay uses an isolated Linux network namespace for the driver and b
 
 The runner reserves a marker next to the canonical policy file (`policy.json` → `policy.interactive-active`) before starting any scenario. It removes the marker only after safe cleanup. Do not reuse a policy or remove its marker after unsafe teardown, a supervisor crash, or `SIGKILL` until an operator verifies that the fixture and browser are gone. Use one canonical policy per owned target. A different file is not a way to bypass a stale marker. `SIGINT` and `SIGTERM` stop replay and allow bounded cleanup; allow enough termination grace for browser and fixture teardown.
 
-## Review and run unattended
+## Run a managed fixture unattended
 
 Use [the pinned browser provision](cli.md#optional-browser-adapter) on Linux with `/usr/bin/unshare` and unprivileged user and network namespaces enabled. No downloads occur during replay. Use a disposable worker and configure the trusted policy separately from the manifest:
 
@@ -63,4 +100,4 @@ matato-testing describe widget-crud
 matato-testing execute widget-crud --fixture widget-fixture --verbose
 ```
 
-Select a suite or scenario explicitly. Wildcard discovery excludes V6 and parallel mode rejects it. Do not pass `--url` or `--profile`: the target and lifecycle come only from the operator policy. No staged verification, agent, healing, or retries are required. A mismatch exits `1`. A missing fixture or browser, denied scope, uncompleted interaction, cancellation, or unsafe cleanup exits `2`. Cleanup still runs after an assertion failure, and unsafe cleanup stops further scenarios. Use the current console result and `.matato-testing/results/latest.json` as described in the [CLI docs](cli.md#reports).
+Select a suite or scenario explicitly. Wildcard discovery excludes interactive browser suites and parallel mode rejects them. Do not pass `--url` or `--profile`: the target and lifecycle come only from the operator policy. No staged verification, agent, healing, or retries are required. A mismatch exits `1`. A missing fixture or browser, denied scope, uncompleted interaction, cancellation, or unsafe cleanup exits `2`. Cleanup still runs after an assertion failure, and unsafe cleanup stops further scenarios. Use the current console result and `.matato-testing/results/latest.json` as described in the [CLI docs](cli.md#reports).

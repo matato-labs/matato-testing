@@ -2,13 +2,14 @@
 mod actions;
 mod network;
 mod policy;
+mod target;
 
-use self::{actions::Session, policy::Target};
+use self::{actions::Session, policy::Managed, target::Destination};
 use super::{CHROMIUM_VERSION, Files, Provision, checked_files, closed, local_process};
 use crate::{
     contract::{
         Cleanup,
-        interactive::{Scenario, Suite},
+        interactive::{Scenario, Suite, Target},
         nonce,
     },
     evidence::{
@@ -43,7 +44,7 @@ pub(crate) fn run(
 }
 
 struct Runner {
-    target: Arc<Target>,
+    target: Arc<Destination>,
     files: Files,
     async_runtime: tokio::runtime::Runtime,
 }
@@ -55,10 +56,16 @@ impl Runner {
             return Err(unavailable);
         }
         runtime::install_interactive_handlers().map_err(|_| Diagnostic::SupervisionFailed)?;
-        let policy_path =
-            env::var_os("MATATO_INTERACTIVE_FIXTURE_POLICY").ok_or(Diagnostic::FixturePolicy)?;
-        let target =
-            Target::load(Path::new(&policy_path), suite).ok_or(Diagnostic::FixturePolicy)?;
+        let target = match &suite.target {
+            Target::Managed(fixture) => {
+                let path = env::var_os("MATATO_INTERACTIVE_FIXTURE_POLICY")
+                    .ok_or(Diagnostic::FixturePolicy)?;
+                let managed = Managed::load(Path::new(&path), suite, fixture)
+                    .ok_or(Diagnostic::FixturePolicy)?;
+                Destination::Managed(Box::new(managed))
+            }
+            Target::Existing(origin) => Destination::Existing(origin.clone()),
+        };
         let driver = env::var_os("MATATO_BROWSER_DRIVER_DIR").ok_or(unavailable)?;
         let chromium = env::var_os("MATATO_BROWSER_CHROMIUM").ok_or(unavailable)?;
         let files = checked_files(&Provision {
@@ -87,7 +94,9 @@ impl Runner {
         let mut diagnostic = None;
         let mut cleanup = Cleanup::NotRequired;
         let mut scenarios = Vec::new();
-        let reserved = !runtime::is_cancelled() && self.target.reserve(&evidence.run_id).is_ok();
+        let managed = self.target.managed();
+        let reserved = !runtime::is_cancelled()
+            && managed.is_none_or(|fixture| fixture.reserve(&evidence.run_id).is_ok());
         if !reserved && !runtime::is_cancelled() {
             diagnostic = Some(Diagnostic::FixtureUnavailable);
         }
@@ -105,7 +114,10 @@ impl Runner {
             progress(&result);
             scenarios.push(result);
         }
-        if reserved && cleanup != Cleanup::Failed && self.target.release().is_err() {
+        if reserved
+            && cleanup != Cleanup::Failed
+            && managed.is_some_and(|fixture| fixture.release().is_err())
+        {
             cleanup = Cleanup::Failed;
         }
         let diagnostic = match cleanup {
@@ -125,6 +137,20 @@ impl Runner {
         replay: &Replay<'_>,
         evidence: &mut Evidence,
     ) -> (SafeScenarioResult, Cleanup) {
+        let Some(managed) = self.target.managed() else {
+            let (mut result, clean) = self.run_browser(replay, None, evidence);
+            if !clean {
+                result.block(Diagnostic::CleanupFailed);
+            }
+            return (
+                result,
+                if clean {
+                    Cleanup::Passed
+                } else {
+                    Cleanup::Failed
+                },
+            );
+        };
         let Ok(run_id) = nonce() else {
             return (
                 replay.unstarted(evidence, Some(Diagnostic::SupervisionFailed)),
@@ -133,10 +159,12 @@ impl Runner {
         };
         let suite = &replay.suite.id;
         let scenario = Some(replay.scenario.id.as_str());
-        let mut fixture = Runtime::new(&self.target.policy.runtime, &run_id);
-        let (mut result, browser_clean) = match fixture.prepare_observed(suite, scenario, evidence)
-        {
-            Ok(()) => self.run_browser(replay, &run_id, evidence),
+        let mut fixture = Runtime::new(&managed.policy.runtime, &run_id);
+        let preparation = fixture
+            .prepare_observed(suite, scenario, evidence)
+            .and_then(|()| prove_fixture(managed, replay, &run_id, evidence));
+        let (mut result, browser_clean) = match preparation {
+            Ok(()) => self.run_browser(replay, Some(&run_id), evidence),
             Err(issue) => (replay.unstarted(evidence, Some(issue)), true),
         };
         let required = fixture.cleanup_required();
@@ -155,20 +183,9 @@ impl Runner {
     fn run_browser(
         &self,
         replay: &Replay<'_>,
-        run_id: &str,
+        run_id: Option<&str>,
         evidence: &mut Evidence,
     ) -> (SafeScenarioResult, bool) {
-        let started = Instant::now();
-        let proved = !runtime::is_cancelled() && network::prove(&self.target, run_id);
-        let issue = if runtime::is_cancelled() {
-            Some(Diagnostic::Cancelled)
-        } else {
-            (!proved).then_some(Diagnostic::FixtureUnavailable)
-        };
-        replay.lifecycle(evidence, "fixture-proof", Phase::Setup, started, issue);
-        if let Some(issue) = issue {
-            return (replay.unstarted(evidence, Some(issue)), true);
-        }
         tracing::dispatcher::with_default(&tracing::Dispatch::none(), || {
             self.async_runtime
                 .block_on(self.replay(replay, run_id, evidence))
@@ -178,7 +195,7 @@ impl Runner {
     async fn replay(
         &self,
         replay: &Replay<'_>,
-        run_id: &str,
+        run_id: Option<&str>,
         evidence: &mut Evidence,
     ) -> (SafeScenarioResult, bool) {
         let started = Instant::now();
@@ -229,6 +246,23 @@ impl Runner {
         );
         (result, clean)
     }
+}
+
+fn prove_fixture(
+    fixture: &Managed,
+    replay: &Replay<'_>,
+    run_id: &str,
+    evidence: &mut Evidence,
+) -> Result<(), Diagnostic> {
+    let started = Instant::now();
+    let proved = !runtime::is_cancelled() && network::prove(fixture, run_id);
+    let issue = if runtime::is_cancelled() {
+        Some(Diagnostic::Cancelled)
+    } else {
+        (!proved).then_some(Diagnostic::FixtureUnavailable)
+    };
+    replay.lifecycle(evidence, "fixture-proof", Phase::Setup, started, issue);
+    issue.map_or(Ok(()), Err)
 }
 
 struct Replay<'a> {
