@@ -28,7 +28,7 @@ matato-testing describe bot-settings
 matato-testing execute bot-settings --verbose
 ```
 
-The runner uses the saved origin and does not start, stop, or reset the app. It requires the same [browser provision](cli.md#optional-browser-adapter) as managed fixtures, but no fixture policy. Run only trusted suites against instances you control. The app can make real writes on that origin, including requests it starts automatically. Use test data and declare UI actions that remove what the suite creates. If a failure stops replay before those steps, the data can remain.
+The runner uses the saved origin and does not start, stop, or reset the app. It requires the same [browser provision](cli.md#browser-adapter) as managed fixtures, but no fixture policy. Run only trusted suites against instances you control. The app can make real writes on that origin, including requests it starts automatically. Use test data and declare UI actions that remove what the suite creates. If a failure stops replay before those steps, the data can remain.
 
 Direct replay uses the same isolated Chromium and bounded HTTP gateway as managed replay. It allows up to 128 requests or socket attempts, with same-origin GET and POST, PUT, PATCH or DELETE requests. Reads can use query strings; writes cannot. Redirects, credentials, cookies, downloads, popups and upstream WebSocket traffic are not supported. Same-origin sockets close locally, so this mode does not test live updates. Do not use it to test login or authenticated sessions.
 
@@ -88,7 +88,7 @@ The runner reserves a marker next to the canonical policy file (`policy.json` â†
 
 ## Run a managed fixture unattended
 
-Use [the pinned browser provision](cli.md#optional-browser-adapter) on Linux with `/usr/bin/unshare` and unprivileged user and network namespaces enabled. No downloads occur during replay. Use a disposable worker and configure the trusted policy separately from the manifest:
+Use [the pinned browser provision](cli.md#browser-adapter) on Linux with `/usr/bin/unshare` and unprivileged user and network namespaces enabled. No downloads occur during replay. Use a disposable worker and configure the trusted policy separately from the manifest:
 
 ```sh
 export MATATO_BROWSER_DRIVER_DIR=/absolute/path/to/driver

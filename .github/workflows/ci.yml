@@ -51,7 +51,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo fetch --locked
       - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-      - run: cargo check --workspace --all-targets --features browser --locked --offline
+      - run: cargo check --workspace --all-targets --no-default-features --locked --offline
 
   test:
     runs-on: blacksmith-4vcpu-ubuntu-2404
@@ -103,8 +103,8 @@ jobs:
       - name: Replay synthetic browser regression suites
         run: |
           cargo fetch --locked
-          cargo test --features browser --locked --offline --test interactive_browser -- --include-ignored
-          cargo test --features browser --locked --offline --test verification browser_staged_and_saved_replay_use_operator_scope_and_application_state_evidence -- --ignored
+          cargo test --locked --offline --test interactive_browser -- --include-ignored
+          cargo test --locked --offline --test verification browser_staged_and_saved_replay_use_operator_scope_and_application_state_evidence -- --ignored
 
   ci:
     if: ${{ !cancelled() }}

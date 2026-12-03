@@ -4,7 +4,7 @@ Save declarative HTTP, WebSocket, or interactive browser scenarios in `suite.jso
 
 ## Set up
 
-1. On Linux or macOS, install from the MatatoTesting checkout with Rust 1.89+: `cargo install --path crates/matato-testing --locked`.
+1. From the MatatoTesting checkout, install with Rust 1.95+: `cargo install --path crates/matato-testing --locked`. This build includes browser support. To omit it, add `--no-default-features`.
 2. Make sure the Cargo binary directory is on `PATH`. Run from the project directory containing `.matato-testing/`. Git and commits are optional. The project can be a subdirectory of a repository.
 3. To use Pi, trust and load the package with `pi -e /absolute/path/to/matato-testing`. Ignore `.matato-testing/results/` in the project.
 
@@ -127,13 +127,13 @@ In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the
 | `2` | Blocked, including setup or cleanup failure |
 | `3` | Invocation or runner error; no test verdict |
 
-## Optional browser adapter
+## Browser adapter
 
-Interactive browser suites can target an [existing instance](interactive-browser.md#use-an-existing-instance) or a [managed fixture](interactive-browser.md#use-a-managed-fixture). Both use the following browser provision. The manifest and replay rules below apply to verified read-only browser suites.
+The default build includes the browser adapter. Browser replay runs on Linux and still requires a separately provisioned browser and driver. Interactive suites can target an [existing instance](interactive-browser.md#use-an-existing-instance) or a [managed fixture](interactive-browser.md#use-a-managed-fixture).
 
-1. Build with Rust 1.95+ and prefilled dependencies: `PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 cargo build --locked --offline -p matato-testing --features browser`.
-2. Set `MATATO_BROWSER_DRIVER_DIR` to the absolute path of a trusted Playwright 1.65.1 bundle with `node`, `package/cli.js`, and `package/package.json`. Set `MATATO_BROWSER_CHROMIUM` to the absolute path to Chromium `159.0.8154.6`. Replay does not download either.
-3. Set `kind: "browser"`, `id`, `origin`, `fixture`, `fixture_check_path`, and ordered `scenarios` (`{id, steps}`) in `suite.json`. The state endpoint must return `200` and exactly `{"fixture":"<id>","state":"empty","synthetic":true}` for the actual app state.
+Set `MATATO_BROWSER_DRIVER_DIR` to the absolute path of a trusted Playwright 1.65.1 bundle with `node`, `package/cli.js`, and `package/package.json`. Set `MATATO_BROWSER_CHROMIUM` to the absolute path to Chromium `159.0.8154.6`. Installation from the checkout and replay do not download either.
+
+For verified read-only browser suites, set `kind: "browser"`, `id`, `origin`, `fixture`, `fixture_check_path`, and ordered `scenarios` (`{id, steps}`) in `suite.json`. The state endpoint must return `200` and exactly `{"fixture":"<id>","state":"empty","synthetic":true}` for the actual app state.
 
 Each step has `id`, `action`, and optional `timeout_ms` (1–300000; default 5000). Use `navigate` or `assert_url` with `path`, `assert_visible` with `selector`, or `assert_text` with `selector` and exact `text`. Selectors use `{test_id}` or `{role, name}` and must match once.
 
