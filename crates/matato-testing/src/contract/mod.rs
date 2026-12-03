@@ -104,6 +104,8 @@ pub(crate) fn project_root(root: &Path) -> Result<PathBuf, &'static str> {
 
 #[derive(Deserialize)]
 struct Header {
+    #[serde(default, rename = "version", deserialize_with = "reject_version")]
+    _version: (),
     id: String,
     kind: Kind,
     scenarios: Option<Vec<serde_json::Value>>,
@@ -112,8 +114,16 @@ struct Header {
 
 #[derive(Deserialize)]
 struct RecipeHeader {
+    #[serde(default, rename = "version", deserialize_with = "reject_version")]
+    _version: (),
     id: String,
     scenarios: Vec<serde_json::Value>,
+}
+
+fn reject_version<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "suite manifests and recipes do not use version",
+    ))
 }
 
 pub(crate) struct Identity {

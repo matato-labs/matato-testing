@@ -278,9 +278,21 @@ fn versioned_and_untyped_manifests_do_not_reach_replay_or_stage() {
     let project = Project::new(&listener);
     let path = project.path(&format!("{SUITE}/suite.json"));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut draft = project.draft();
-    change_manifest(&mut draft, |manifest| manifest["version"] = json!(4));
-    let old = draft["files"]["suite.json"]["content"].as_str().unwrap();
+    let draft = project.draft();
+    let mut outer_version = draft.clone();
+    change_manifest(&mut outer_version, |manifest| {
+        manifest["version"] = json!(4)
+    });
+    let old = outer_version["files"]["suite.json"]["content"]
+        .as_str()
+        .unwrap();
+    let mut nested_version = draft.clone();
+    change_manifest(&mut nested_version, |manifest| {
+        manifest["recipe"]["version"] = Value::Null
+    });
+    let nested = nested_version["files"]["suite.json"]["content"]
+        .as_str()
+        .unwrap();
     let old_recipe = serde_json::from_str::<Value>(old).unwrap()["recipe"].to_string();
     let old_command = r#"{"version":1,"id":"widget-check","scenarios":[{"id":"check",
         "replay":{"program":"fixture/check","args":[],"cwd":".","timeout_ms":1000}}]}"#;
@@ -291,6 +303,7 @@ fn versioned_and_untyped_manifests_do_not_reach_replay_or_stage() {
     .to_string();
     for (manifest, binding) in [
         (old, vec!["--url", &project.url]),
+        (nested, vec!["--url", &project.url]),
         (&old_recipe, vec!["--url", &project.url]),
         (old_command, vec!["--profile", "managed"]),
         (
@@ -307,7 +320,32 @@ fn versioned_and_untyped_manifests_do_not_reach_replay_or_stage() {
             "{report}"
         );
     }
-    assert!(project.try_stage(&draft).is_err());
+    for draft in [&outer_version, &nested_version] {
+        assert!(project.try_stage(draft).is_err());
+    }
+
+    let mut current = draft.clone();
+    change_manifest(&mut current, |manifest| {
+        manifest["id"] = json!("current");
+        manifest["recipe"]["id"] = json!("current");
+    });
+    let current_path = project.path(".matato-testing/suites/current/suite.json");
+    fs::create_dir_all(current_path.parent().unwrap()).unwrap();
+    fs::write(
+        &current_path,
+        current["files"]["suite.json"]["content"].as_str().unwrap(),
+    )
+    .unwrap();
+    for legacy in [old, nested] {
+        fs::write(&path, legacy).unwrap();
+        let output = project.cli(&["describe", "widget-check"]);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("malformed suite manifest"), "{error}");
+        let output = project.cli(&["describe", "health"]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Suite: current"));
+    }
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 

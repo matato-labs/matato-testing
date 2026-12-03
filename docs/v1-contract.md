@@ -11,7 +11,7 @@ matato-testing execute <id> --profile <id>
 | Path under `.matato-testing/` | Contract |
 | --- | --- |
 | `project.json` | V1 `{version, profiles}`. Select a profile explicitly. Each `runtime` has a `kind` and nonblank `target`. |
-| `suites/<id>/suite.json` | `{version: 4, id, kind: "command", recipe}`. Set `recipe` to `{version: 1, id, scenarios}`. Both IDs match the directory. Each scenario has `id` and `replay`. |
+| `suites/<id>/suite.json` | `{id, kind: "command", recipe}`. Set `recipe` to `{id, scenarios}`. Both IDs match the directory. Each scenario has `id` and `replay`. |
 | `suites/<id>/plan.md` | One top-level `## Scenario: <id>` heading per manifest scenario. Markdown order does not set replay order. In the draft, its text must match the bundle's `plan`. |
 | `suites/<id>/verification.json` | The CLI writes this receipt after verification passes. It is required for replay. |
 
