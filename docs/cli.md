@@ -4,7 +4,7 @@ Save declarative HTTP, WebSocket, or interactive browser scenarios in `suite.jso
 
 ## Set up
 
-1. From the MatatoTesting checkout, install with Rust 1.95+: `cargo install --path crates/matato-testing --locked`. This build includes browser support. To omit it, add `--no-default-features`.
+1. On Linux or macOS, install from the MatatoTesting checkout with Rust 1.95+: `cargo install --path crates/matato-testing --locked`. This build includes the browser adapter. Browser replay requires Linux. To omit the adapter, add `--no-default-features`.
 2. Make sure the Cargo binary directory is on `PATH`. Run from the project directory containing `.matato-testing/`. Git and commits are optional. The project can be a subdirectory of a repository.
 3. To use Pi, trust and load the package with `pi -e /absolute/path/to/matato-testing`. Ignore `.matato-testing/results/` in the project.
 
@@ -129,7 +129,7 @@ In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the
 
 ## Browser adapter
 
-The default build includes the browser adapter. Browser replay runs on Linux and still requires a separately provisioned browser and driver. Interactive suites can target an [existing instance](interactive-browser.md#use-an-existing-instance) or a [managed fixture](interactive-browser.md#use-a-managed-fixture).
+The default build includes the browser adapter. Browser replay runs on Linux and still requires a separately provisioned browser and driver. Interactive replay also requires `/usr/bin/unshare` and enabled unprivileged user and network namespaces. This applies to both an [existing instance](interactive-browser.md#use-an-existing-instance) and a [managed fixture](interactive-browser.md#use-a-managed-fixture).
 
 Set `MATATO_BROWSER_DRIVER_DIR` to the absolute path of a trusted Playwright 1.65.1 bundle with `node`, `package/cli.js`, and `package/package.json`. Set `MATATO_BROWSER_CHROMIUM` to the absolute path to Chromium `159.0.8154.6`. Installation from the checkout and replay do not download either.
 

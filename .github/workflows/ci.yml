@@ -51,7 +51,6 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo fetch --locked
       - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-      - run: cargo check --workspace --all-targets --no-default-features --locked --offline
 
   test:
     runs-on: blacksmith-4vcpu-ubuntu-2404
@@ -66,6 +65,7 @@ jobs:
           cargo fetch --locked
           cargo fetch --locked --manifest-path examples/pilot/Cargo.toml
       - run: cargo test --workspace --locked --offline
+      - run: cargo test --workspace --no-default-features --locked --offline
 
   browser:
     runs-on: ubuntu-24.04

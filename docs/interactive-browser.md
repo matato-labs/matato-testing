@@ -88,7 +88,7 @@ The runner reserves a marker next to the canonical policy file (`policy.json` â†
 
 ## Run a managed fixture unattended
 
-Use [the pinned browser provision](cli.md#browser-adapter) on Linux with `/usr/bin/unshare` and unprivileged user and network namespaces enabled. No downloads occur during replay. Use a disposable worker and configure the trusted policy separately from the manifest:
+Follow the [browser replay requirements](cli.md#browser-adapter). Use a disposable worker and configure the trusted policy separately from the manifest:
 
 ```sh
 export MATATO_BROWSER_DRIVER_DIR=/absolute/path/to/driver
