@@ -12,7 +12,6 @@ pub mod socket;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HttpSuite {
-    version: u32,
     pub id: String,
     kind: Option<String>,
     base_url: Option<String>,
@@ -160,15 +159,11 @@ pub(crate) fn validate_suite(suite: &HttpSuite, id: &str, verified: bool) -> Res
         return Err("HTTP suite must have a matching ID and at least one scenario".into());
     }
     if direct {
-        if suite.version != 5 || suite.kind.as_deref() != Some("http") {
+        if !suite.is_direct() {
             return Err("invalid direct HTTP manifest".into());
         }
         base_url(suite.base_url.as_deref().ok_or("missing base_url")?)?;
-    } else if suite.version != 2
-        || suite.kind.is_some()
-        || suite.base_url.is_some()
-        || suite.authentication.is_some()
-    {
+    } else if suite.kind.is_some() || suite.base_url.is_some() || suite.authentication.is_some() {
         return Err("invalid verified HTTP recipe".into());
     }
     let mut identities = BTreeSet::new();
@@ -197,7 +192,7 @@ impl HttpSuite {
     }
 
     pub(crate) fn is_direct(&self) -> bool {
-        self.version == 5 && self.kind.as_deref() == Some("http")
+        self.kind.as_deref() == Some("http")
     }
 
     pub(crate) fn has_authentication_config(&self) -> bool {

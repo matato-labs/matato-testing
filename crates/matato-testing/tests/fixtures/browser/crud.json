@@ -1,5 +1,4 @@
 {
-  "version": 6,
   "kind": "interactive_browser",
   "id": "widgets",
   "fixture": "widget-fixture",

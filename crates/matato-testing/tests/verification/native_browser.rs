@@ -5,7 +5,7 @@ const DIRTY: &str = r#"{"fixture":"widgets","state":"dirty","synthetic":true}"#;
 const PAGE: &str = r#"<!doctype html><h1 data-testid="heading">Synthetic widgets</h1>"#;
 
 fn draft(project: &Project) -> Value {
-    let manifest = json!({"version":4,"kind":"browser","id":"widget-check","origin":project.url,
+    let manifest = json!({"kind":"browser","id":"widget-check","origin":project.url,
     "fixture":"widgets","fixture_check_path":"/state","scenarios":[{"id":"widget","steps":[
         {"id":"home","action":"navigate","path":"/"},
         {"id":"heading","action":"assert_text","selector":{"test_id":"heading"},"text":"Synthetic widgets"}

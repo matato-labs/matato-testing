@@ -2,7 +2,7 @@ use matato_testing::{contract::browser::BrowserSuite, evidence::Diagnostic};
 use serde_json::{Value, json};
 
 fn manifest(origin: &str, steps: Value) -> Value {
-    json!({"version":4,"id":"shop","kind":"browser","origin":origin,"fixture":"empty-shop",
+    json!({"id":"shop","kind":"browser","origin":origin,"fixture":"empty-shop",
         "fixture_check_path":"/fixture-status","scenarios":[{"id":"order","steps":steps}]})
 }
 

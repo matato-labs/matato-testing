@@ -8,7 +8,6 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 5_000;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrowserSuite {
-    version: u32,
     kind: Kind,
     pub id: String,
     pub origin: String,
@@ -175,8 +174,7 @@ impl BrowserSuite {
     pub fn validate(&self, expected_id: &str) -> Result<(), Diagnostic> {
         let invalid = Diagnostic::InvalidManifest;
         let _ = self.kind;
-        if self.version != 4
-            || self.id != expected_id
+        if self.id != expected_id
             || self.scenarios.is_empty()
             || !super::http::literal_path(&self.fixture_check_path)
         {

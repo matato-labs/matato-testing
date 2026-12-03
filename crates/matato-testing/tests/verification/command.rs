@@ -64,8 +64,8 @@ fn configure(project: &Project, initial: &str, stop: &str) -> Value {
         json!({"profile":"managed","target":target,"files":hashes,"scenarios":{"widget":replay}}),
     );
     let plan = "## Scenario: widget\n\nRequire the expected synthetic fixture state. Stop removes the owned state file.\n";
-    let manifest = json!({"version":4,"kind":"command","id":"widget-check","recipe":{
-        "id":"widget-check","version":1,"scenarios":[{"id":"widget","replay":replay}]}});
+    let manifest = json!({"kind":"command","id":"widget-check","recipe":{
+        "id":"widget-check","scenarios":[{"id":"widget","replay":replay}]}});
     json!({"id":"widget-check","revision":1,"plan":plan,"binding":{"kind":"command","profile":"managed"},
         "references":[INPUT],"files":{"suite.json":{"content":manifest.to_string()},"plan.md":{"content":plan}}})
 }

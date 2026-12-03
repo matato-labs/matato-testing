@@ -1,14 +1,13 @@
 # Interactive browser suites
 
-Save a declarative `suite.json` at `.matato-testing/suites/<suite-id>/suite.json`. Set `kind: "interactive_browser"` and make the suite `id` match the directory name. Each scenario has an `id`, optional `description`, and ordered `steps`. No version accepts executable code or credentials in the suite.
+Save a declarative `suite.json` at `.matato-testing/suites/<suite-id>/suite.json`. Set `kind: "interactive_browser"` and make the suite `id` match the directory name. Each scenario has an `id`, optional `description`, and ordered `steps`. Suites do not accept executable code or credentials. Set exactly one of `origin` and `fixture`.
 
-## Use an existing instance (V7)
+## Use an existing instance
 
-Set `version: 7` and save the exact instance origin in `origin`:
+Save the exact instance origin in `origin`:
 
 ```json
 {
-  "version": 7,
   "kind": "interactive_browser",
   "id": "bot-settings",
   "origin": "http://localhost:18765",
@@ -29,15 +28,15 @@ matato-testing describe bot-settings
 matato-testing execute bot-settings --verbose
 ```
 
-The runner uses the saved origin and does not start, stop, or reset the app. It requires the same [browser provision](cli.md#optional-browser-adapter) as V6, but no fixture policy. Run only trusted suites against instances you control. The app can make real writes on that origin, including requests it starts automatically. Use test data and declare UI actions that remove what the suite creates. If a failure stops replay before those steps, the data can remain.
+The runner uses the saved origin and does not start, stop, or reset the app. It requires the same [browser provision](cli.md#optional-browser-adapter) as managed fixtures, but no fixture policy. Run only trusted suites against instances you control. The app can make real writes on that origin, including requests it starts automatically. Use test data and declare UI actions that remove what the suite creates. If a failure stops replay before those steps, the data can remain.
 
 Direct replay uses the same isolated Chromium and bounded HTTP gateway as managed replay. It allows up to 128 requests or socket attempts, with same-origin GET and POST, PUT, PATCH or DELETE requests. Reads can use query strings; writes cannot. Redirects, credentials, cookies, downloads, popups and upstream WebSocket traffic are not supported. Same-origin sockets close locally, so this mode does not test live updates. Do not use it to test login or authenticated sessions.
 
-## Use a managed fixture (V6)
+## Use a managed fixture
 
-Set `version: 6` and the operator's `fixture` ID instead of an origin. See the [synthetic CRUD manifest](../crates/matato-testing/tests/fixtures/browser/crud.json) and the [operator policy](#operator-fixture-policy).
+Set `fixture` to the operator's fixture ID instead of setting `origin`. See the [synthetic CRUD manifest](../crates/matato-testing/tests/fixtures/browser/crud.json) and the [operator policy](#operator-fixture-policy).
 
-## Steps in either format
+## Steps for both targets
 
 Each step has an `id`, `action`, optional `description`, and optional `timeout_ms` (1–30000; default 5000). A suite contains up to 16 scenarios. Each scenario contains 1–64 steps, starts with `navigate`, and includes at least one assertion.
 
@@ -83,7 +82,7 @@ Paths in lifecycle commands are relative to the policy directory. The fixture mu
 
 List bodyless read-only GET targets under `get`. A target without a query string never matches one with a query string. To allow reads of generated fixture IDs, use one whole `{id}` segment after a fixed prefix, for example `/sessions/{id}/browser?view=saved`. An ID is 1–64 ASCII letters, digits, hyphens, or underscores. The rest of the target must match exactly. `write` maps each allowed method (`POST`, `PUT`, `PATCH`, `DELETE`) to exact paths, without queries or patterns. Do not list the readiness or teardown endpoints in the browser scope. The gateway adds `X-Matato-Run-Id` to each forwarded request. The fixture must check it against its own run ID **before** serving browser requests or mutating state. The ID is an ownership marker, not a credential. The browser does not choose this header. A write can be bodyless or use a bounded JSON, URL-encoded form, or `text/plain;charset=UTF-8` body. The gateway forwards no browser credentials, cookies, or arbitrary headers.
 
-Interactive replay uses an isolated Linux network namespace for the driver and browser, with the Chromium sandbox left enabled. The native gateway is the only HTTP path to the host fixture. It forwards same-origin main-frame traffic with limits of 64 requests per scenario by default, 64 KiB per request body, and 2 MiB per response. The operator can set `request_limit` from 1 to 128 for the scenario, including offline WebSocket attempts. It rejects redirects and strips cookies and other response headers except content type. A main-page navigation requires a successful HTTP response. Other scoped requests can receive application client errors. The gateway adds a restrictive content security policy: use named, scoped same-origin script assets, not inline scripts. It disables popups, workers, downloads, and all upstream WebSocket access. If the suite does not test a notification channel, the operator can list its exact same-origin path under `offline_websocket`, for example `["/api/notifications"]`. The runner closes that socket locally without contacting the fixture. The socket query string is not used or sent. Any other intercepted socket blocks replay. Do not use this option to test live updates. Manifests have no script evaluation or browser settings. V4 still uses its read-only rules without JavaScript.
+Interactive replay uses an isolated Linux network namespace for the driver and browser, with the Chromium sandbox left enabled. The native gateway is the only HTTP path to the host fixture. It forwards same-origin main-frame traffic with limits of 64 requests per scenario by default, 64 KiB per request body, and 2 MiB per response. The operator can set `request_limit` from 1 to 128 for the scenario, including offline WebSocket attempts. It rejects redirects and strips cookies and other response headers except content type. A main-page navigation requires a successful HTTP response. Other scoped requests can receive application client errors. The gateway adds a restrictive content security policy: use named, scoped same-origin script assets, not inline scripts. It disables popups, workers, downloads, and all upstream WebSocket access. If the suite does not test a notification channel, the operator can list its exact same-origin path under `offline_websocket`, for example `["/api/notifications"]`. The runner closes that socket locally without contacting the fixture. The socket query string is not used or sent. Any other intercepted socket blocks replay. Do not use this option to test live updates. Manifests have no script evaluation or browser settings. Verified read-only browser suites do not run JavaScript.
 
 The runner reserves a marker next to the canonical policy file (`policy.json` → `policy.interactive-active`) before starting any scenario. It removes the marker only after safe cleanup. Do not reuse a policy or remove its marker after unsafe teardown, a supervisor crash, or `SIGKILL` until an operator verifies that the fixture and browser are gone. Use one canonical policy per owned target. A different file is not a way to bypass a stale marker. `SIGINT` and `SIGTERM` stop replay and allow bounded cleanup; allow enough termination grace for browser and fixture teardown.
 

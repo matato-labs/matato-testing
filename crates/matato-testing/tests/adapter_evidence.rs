@@ -242,7 +242,7 @@ fn direct_http_library_replays_the_selected_bearer_scenario_with_a_json_capture(
         ("DELETE /fixture-base/cart HTTP/1.1", "204 No Content", ""),
     ]);
     let mut manifest = json!({
-        "version":5, "kind":"http", "id":"checkout", "base_url":target.as_str(),
+        "kind":"http", "id":"checkout", "base_url":target.as_str(),
         "authentication":[
             {"primitive":"user","primitive_id":"operator","source":{"type":"endpoint",
                 "request":{"method":"POST","path":"/login","status":200},"token_pointer":"/token"}},
@@ -296,7 +296,7 @@ fn http_missing_created_id_blocks_cleanup_without_guessing_a_target() {
         "201 Created",
         r#"{"other":"fixture-private-id"}"#,
     )]);
-    let suite: HttpSuite = serde_json::from_value(json!({"version": 2, "id":"checkout", "scenarios":[
+    let suite: HttpSuite = serde_json::from_value(json!({"id":"checkout", "scenarios":[
         {"id":"unaddressable", "steps":[
             {"id":"create", "method":"POST", "path":"/cart", "status":201, "capture":{"name":"cart", "pointer":"/id"}}
         ], "cleanup":{"id":"delete", "method":"DELETE", "path":"/cart/{cart}", "status":204}}
@@ -333,7 +333,7 @@ fn http_preserves_the_assertion_when_cleanup_fails_and_does_not_run_siblings() {
             "",
         ),
     ]);
-    let suite: HttpSuite = serde_json::from_value(json!({"version": 2, "id":"checkout", "scenarios":[
+    let suite: HttpSuite = serde_json::from_value(json!({"id":"checkout", "scenarios":[
         {"id":"sibling", "steps":[{"id":"sibling-probe", "method":"GET", "path":"/never", "status":200}]},
         {"id":"rejected", "steps":[
             {"id":"create", "method":"POST", "path":"/fixture-private-cart", "body":{"label":"fixture-private-body"}, "status":201, "capture":{"name":"cart", "pointer":"/id"}},

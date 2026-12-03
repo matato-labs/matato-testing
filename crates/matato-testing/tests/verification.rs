@@ -62,8 +62,8 @@ impl Project {
     }
 
     fn draft(&self) -> Value {
-        let manifest = json!({"version":4,"id":"widget-check","kind":"http","recipe":{
-            "version":2,"id":"widget-check","scenarios":[
+        let manifest = json!({"id":"widget-check","kind":"http","recipe":{
+            "id":"widget-check","scenarios":[
                 {"id":"health","steps":[{"id":"read-health","method":"GET","path":"/health","status":200}]},
                 {"id":"widget","steps":[{"id":"create","method":"POST","path":"/widgets","status":201,
                     "capture":{"name":"widget","pointer":"/id"},"json":{"/state":"created"}}],
@@ -272,14 +272,14 @@ fn publishes_exact_full_pass_and_replays_without_policy() {
 }
 
 #[test]
-fn retired_manifests_do_not_reach_replay_or_stage() {
+fn versioned_and_untyped_manifests_do_not_reach_replay_or_stage() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let project = Project::new(&listener);
     let path = project.path(&format!("{SUITE}/suite.json"));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut draft = project.draft();
-    change_manifest(&mut draft, |manifest| manifest["version"] = json!(3));
+    change_manifest(&mut draft, |manifest| manifest["version"] = json!(4));
     let old = draft["files"]["suite.json"]["content"].as_str().unwrap();
     let old_recipe = serde_json::from_str::<Value>(old).unwrap()["recipe"].to_string();
     let old_command = r#"{"version":1,"id":"widget-check","scenarios":[{"id":"check",
@@ -330,7 +330,7 @@ fn parallel_suites_overlap_and_check_every_http_iteration() {
     save_scenario(
         &project,
         &json!({
-            "version":5,"kind":"http","id":"a-repeat","base_url":project.url,
+            "kind":"http","id":"a-repeat","base_url":project.url,
             "authentication":[{"primitive":"user","primitive_id":"operator","source":{"type":"env","var":"MATATO_TEST_LEFT"}}],
             "scenarios":[{"id":"a-repeat","steps":[
                 {"id":"read","method":"GET","path":"/jobs","status":200,"repeat":{"count":3,"mode":"parallel"},
@@ -343,7 +343,7 @@ fn parallel_suites_overlap_and_check_every_http_iteration() {
     save_scenario(
         &project,
         &json!({
-            "version":5,"kind":"http","id":"b-ready","base_url":format!("http://{}", other.local_addr().unwrap()),
+            "kind":"http","id":"b-ready","base_url":format!("http://{}", other.local_addr().unwrap()),
             "authentication":[{"primitive":"user","primitive_id":"operator","source":{"type":"env","var":"MATATO_TEST_RIGHT"}}],
             "scenarios":[{"id":"b-ready","steps":[{"id":"ready","method":"GET","path":"/ready","status":204,
                 "auth":{"method":"bearer","primitive":"user","primitive_id":"operator"}}]}]
@@ -419,7 +419,7 @@ fn sequential_suites_and_iterations_wait_for_each_response() {
     ] {
         save_scenario(
             &project,
-            &json!({"version":5,"kind":"http","id":id,"base_url":project.url,
+            &json!({"kind":"http","id":id,"base_url":project.url,
             "scenarios":[{"id":id,"steps":[step]}]}),
         );
     }
@@ -450,7 +450,7 @@ fn sequential_suites_and_iterations_wait_for_each_response() {
 fn invalid_scenario_layout_or_repeat_does_not_send_requests() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let project = Project::new(&listener);
-    let mut suite = json!({"version":5,"kind":"http","id":"work","base_url":project.url,
+    let mut suite = json!({"kind":"http","id":"work","base_url":project.url,
         "scenarios":[{"id":"wrong","steps":[{"id":"read","method":"GET","path":"/work","status":200}]}]});
     let path = save_scenario(&project, &suite);
     let (_, report) = read_report(project.cli(&["execute", "work"]), 2);
@@ -467,7 +467,7 @@ fn invalid_scenario_layout_or_repeat_does_not_send_requests() {
 fn an_unmet_poll_fails_at_the_deadline_without_running_later_steps() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let project = Project::new(&listener);
-    let suite = json!({"version":5,"kind":"http","id":"widget-check","base_url":project.url,
+    let suite = json!({"kind":"http","id":"widget-check","base_url":project.url,
     "scenarios":[{"id":"work","steps":[
         {"id":"wait","method":"GET","path":"/jobs/current","status":200,"text":"done",
             "poll":{"timeout_ms":400,"interval_ms":400}},

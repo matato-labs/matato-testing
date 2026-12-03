@@ -33,7 +33,7 @@ Send one UTF-8 JSON object (up to 4 MiB). Use a positive revision and describe t
   "binding": {"kind":"http","url":"http://127.0.0.1:18765"},
   "files": {
     "suite.json": {
-      "content": "{\"version\":4,\"id\":\"health-check\",\"kind\":\"http\",\"recipe\":{\"version\":2,\"id\":\"health-check\",\"scenarios\":[{\"id\":\"health.ok\",\"steps\":[{\"id\":\"health\",\"method\":\"GET\",\"path\":\"/health\",\"status\":200}]}]}}"
+      "content": "{\"id\":\"health-check\",\"kind\":\"http\",\"recipe\":{\"id\":\"health-check\",\"scenarios\":[{\"id\":\"health.ok\",\"steps\":[{\"id\":\"health\",\"method\":\"GET\",\"path\":\"/health\",\"status\":200}]}]}}"
     }
   }
 }
@@ -63,7 +63,7 @@ Pin the exact origin, fixture ID, state endpoint, and literal read-only page pat
 
 ### Command policy: existing pinned managed fixture
 
-V4 command suites reuse an existing trusted harness. Use `kind: "command"`, a V1 `recipe`, and `binding: {"kind":"command","profile":"managed"}` with the actual profile ID. Only `suite.json` and `plan.md` may be new.
+Command suites reuse an existing trusted harness. Use `kind: "command"`, a `recipe`, and `binding: {"kind":"command","profile":"managed"}` with the actual profile ID. Only `suite.json` and `plan.md` may be new.
 
 ```text
 {
@@ -79,7 +79,7 @@ V4 command suites reuse an existing trusted harness. Use `kind: "command"`, a V1
 }
 ```
 
-Pin the target, profile, lifecycle and replay entrypoints, and all helper files. Name extra inputs in the draft's `references`. Pin each invocation's program, args, cwd, and timeout. Do not edit the harness or depend on unpinned inputs or unknown host state. The [command contract](v1-contract.md) applies to staged and saved runs. Managed `stop` must verify that owned state is gone before exiting zero. V4 does not support external profiles.
+Pin the target, profile, lifecycle and replay entrypoints, and all helper files. Name extra inputs in the draft's `references`. Pin each invocation's program, args, cwd, and timeout. Do not edit the harness or depend on unpinned inputs or unknown host state. The [command contract](v1-contract.md) applies to staged and saved runs. Managed `stop` must verify that owned state is gone before exiting zero. Command suites do not support external profiles.
 
 ## Describe
 
@@ -99,9 +99,9 @@ Use a saved suite ID or unique scenario ID. A suite ID takes precedence. Verifie
 | --- | --- |
 | [Direct HTTP/WebSocket](http-suites.md) | Uses `base_url` from the config. `--url` overrides it. |
 | Verified HTTP | `--url <base-url>` |
-| Verified read-only browser (V4) | `--url <origin> --fixture <id>` |
-| [Existing browser instance (V7)](interactive-browser.md#use-an-existing-instance-v7) | Uses the saved `origin`. No binding options or fixture policy. Explicit suite or scenario selection only. |
-| [Managed interactive browser (V6)](interactive-browser.md) | `--fixture <id>` and an operator fixture policy. Explicit suite or scenario selection only. |
+| Verified read-only browser | `--url <origin> --fixture <id>` |
+| [Existing browser instance](interactive-browser.md#use-an-existing-instance) | Uses the saved `origin`. No binding options or fixture policy. Explicit suite or scenario selection only. |
+| [Managed interactive browser](interactive-browser.md#use-a-managed-fixture) | `--fixture <id>` and an operator fixture policy. Explicit suite or scenario selection only. |
 | [Command](v1-contract.md) | `--profile <id>` |
 
 ```sh
@@ -127,11 +127,11 @@ In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the
 
 ## Optional browser adapter
 
-Interactive browser suites use V7 for an [existing instance](interactive-browser.md#use-an-existing-instance-v7) or V6 for a [managed fixture](interactive-browser.md#use-a-managed-fixture-v6). Both use the following browser provision. The manifest and replay rules below it describe the separate read-only V4 format.
+Interactive browser suites can target an [existing instance](interactive-browser.md#use-an-existing-instance) or a [managed fixture](interactive-browser.md#use-a-managed-fixture). Both use the following browser provision. The manifest and replay rules below apply to verified read-only browser suites.
 
 1. Build with Rust 1.95+ and prefilled dependencies: `PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 cargo build --locked --offline -p matato-testing --features browser`.
 2. Set `MATATO_BROWSER_DRIVER_DIR` to the absolute path of a trusted Playwright 1.65.1 bundle with `node`, `package/cli.js`, and `package/package.json`. Set `MATATO_BROWSER_CHROMIUM` to the absolute path to Chromium `159.0.8154.6`. Replay does not download either.
-3. Set `version: 4`, `kind: "browser"`, `id`, `origin`, `fixture`, `fixture_check_path`, and ordered `scenarios` (`{id, steps}`) in `suite.json`. The state endpoint must return `200` and exactly `{"fixture":"<id>","state":"empty","synthetic":true}` for the actual app state.
+3. Set `kind: "browser"`, `id`, `origin`, `fixture`, `fixture_check_path`, and ordered `scenarios` (`{id, steps}`) in `suite.json`. The state endpoint must return `200` and exactly `{"fixture":"<id>","state":"empty","synthetic":true}` for the actual app state.
 
 Each step has `id`, `action`, and optional `timeout_ms` (1–300000; default 5000). Use `navigate` or `assert_url` with `path`, `assert_visible` with `selector`, or `assert_text` with `selector` and exact `text`. Selectors use `{test_id}` or `{role, name}` and must match once.
 
