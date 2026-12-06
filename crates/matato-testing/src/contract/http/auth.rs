@@ -1,4 +1,4 @@
-use super::{base_url, default_timeout, json_body, method, pointer, segments, variable};
+use super::{default_timeout, json_body, method, pointer, request_path, segments, variable};
 use crate::contract::{MAX_TIMEOUT_MS, validate_id};
 use serde::Deserialize;
 use serde_json::Value;
@@ -78,8 +78,7 @@ impl AuthRef {
 pub(crate) struct Login {
     #[serde(deserialize_with = "method")]
     pub method: Method,
-    pub path: Option<String>,
-    pub url: Option<String>,
+    pub path: String,
     #[serde(default)]
     pub headers: Vec<(String, Input)>,
     #[serde(default)]
@@ -96,7 +95,9 @@ pub(crate) struct Login {
 
 impl Login {
     fn validate(&self) -> Result<(), String> {
-        self.validate_target()?;
+        if !request_path(&self.path) || segments(&self.path).any(|part| variable(part).is_some()) {
+            return Err("auth endpoint requires a fixed path".into());
+        }
         if !(200..300).contains(&self.status) || !(1..=MAX_TIMEOUT_MS).contains(&self.timeout_ms) {
             return Err("invalid auth status or timeout_ms".into());
         }
@@ -143,23 +144,6 @@ impl Login {
                 .map_or(value, |(media_type, _)| media_type);
             media_type.trim().eq_ignore_ascii_case(FORM_CONTENT_TYPE)
         })
-    }
-
-    fn validate_target(&self) -> Result<(), String> {
-        match (self.path.as_deref(), self.url.as_deref()) {
-            (Some(path), None)
-                if path.starts_with('/')
-                    && !path.contains(['?', '#', '\\', '\r', '\n'])
-                    && segments(path).all(|part| variable(part).is_none()) =>
-            {
-                Ok(())
-            }
-            (None, Some(url)) if !url.contains(['#', '\\', ' ', '\r', '\n', '\t']) => {
-                base_url(url.split_once('?').map_or(url, |(base, _)| base))?;
-                Ok(())
-            }
-            _ => Err("auth endpoint requires a fixed path or absolute HTTP(S) url".into()),
-        }
     }
 }
 

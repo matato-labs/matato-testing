@@ -16,7 +16,7 @@ pub enum Diagnostic {
     BindingMismatch,
     ExcludedNoBinding,
     ExplicitSelectionRequired,
-    SequentialRequired,
+    MissingOrigin,
     NoEligibleSuites,
     UnknownSelector,
     AmbiguousSelector,
@@ -71,7 +71,7 @@ impl Diagnostic {
             Self::ExplicitSelectionRequired => {
                 "excluded: interactive browser requires explicit selection"
             }
-            Self::SequentialRequired => "interactive browser requires sequential mode",
+            Self::MissingOrigin => "direct suite requires --origin",
             Self::NoEligibleSuites => "no eligible suites",
             Self::UnknownSelector => "unknown suite or scenario ID",
             Self::AmbiguousSelector => "ambiguous suite or scenario ID",
@@ -95,7 +95,7 @@ impl Diagnostic {
             Self::FixtureUnavailable => "fixture unavailable",
             Self::BrowserScopeDenied => "browser traffic outside operator fixture policy",
             Self::BrowserOriginDenied => {
-                "browser traffic outside saved browser origin or supported scope"
+                "browser traffic outside the bound origin or supported scope"
             }
             Self::BrowserRequestLimit => "browser request limit exceeded",
             Self::PlatformUnavailable => "platform unavailable",

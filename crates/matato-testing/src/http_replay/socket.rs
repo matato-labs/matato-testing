@@ -1,6 +1,6 @@
 use super::{Captures, Issue};
 use crate::{
-    contract::http::socket::{Action, Expectation, Message, SocketStep, socket_url},
+    contract::http::socket::{Action, Expectation, Message, SocketStep},
     evidence::{Diagnostic, SafeValue, StepPayload, WebSocketAction},
     runtime,
 };
@@ -31,6 +31,7 @@ impl<'a> Sessions<'a> {
     pub(super) fn run(
         &mut self,
         step: &'a SocketStep,
+        origin: &Url,
         captures: &mut Captures,
     ) -> (Result<(), Issue>, StepPayload) {
         let action = match step.websocket {
@@ -39,7 +40,7 @@ impl<'a> Sessions<'a> {
             Action::Receive(_) => WebSocketAction::Receive,
             Action::Close => WebSocketAction::Close,
         };
-        let result = self.perform(step, captures);
+        let result = self.perform(step, origin, captures);
         let message = result
             .as_ref()
             .ok()
@@ -55,13 +56,15 @@ impl<'a> Sessions<'a> {
     fn perform(
         &mut self,
         step: &'a SocketStep,
+        origin: &Url,
         captures: &mut Captures,
     ) -> Result<Option<usize>, Issue> {
         let name = step.connection.as_str();
         let deadline = Instant::now() + Duration::from_millis(step.timeout_ms);
         match &step.websocket {
-            Action::Connect { url, headers } => {
-                self.0.insert(name, connect(url, headers, deadline)?);
+            Action::Connect { path, headers } => {
+                self.0
+                    .insert(name, connect(origin, path, headers, deadline)?);
                 Ok(None)
             }
             Action::Send { message } => send(self.connection(name, deadline)?, message).map(Some),
@@ -90,12 +93,23 @@ impl<'a> Sessions<'a> {
 }
 
 fn connect(
-    url: &str,
+    origin: &Url,
+    path: &str,
     headers: &[(String, String)],
     deadline: Instant,
 ) -> Result<Connection, Issue> {
-    let target = socket_url(url).map_err(|_| transport())?;
-    let mut request = url.into_client_request().map_err(|_| transport())?;
+    let mut target = origin.clone();
+    target.set_path(path);
+    let scheme = match origin.scheme() {
+        "http" => "ws",
+        "https" => "wss",
+        _ => return Err(transport()),
+    };
+    target.set_scheme(scheme).map_err(|_| transport())?;
+    let mut request = target
+        .as_str()
+        .into_client_request()
+        .map_err(|_| transport())?;
     for (name, value) in headers {
         let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| transport())?;
         let value = HeaderValue::from_str(value).map_err(|_| transport())?;

@@ -50,7 +50,10 @@ impl<'a> Context<'a> {
         {
             check_cancelled()?;
             let started = Instant::now();
-            match Pending::prepare(&identity.source, target) {
+            match Pending::prepare(
+                &identity.source,
+                suite.login_origin.as_ref().unwrap_or(target),
+            ) {
                 Ok(plan) => plans.push((identity.key(), plan, started.elapsed())),
                 Err(error) => {
                     record(
@@ -93,13 +96,7 @@ impl<'a> Context<'a> {
         for (step, reference) in scenarios.iter().flat_map(|scenario| scenario.auth_steps()) {
             let started = Instant::now();
             // Captures can replace path segments, but they cannot change the URL origin.
-            let destination = match step.url.as_deref() {
-                Some(absolute) => Url::parse(absolute)
-                    .map_err(|_| Diagnostic::AuthDestination)
-                    .and_then(|url| self.check_destination(step, &url)),
-                None => self.check_destination(step, self.target),
-            };
-            if let Err(error) = destination {
+            if let Err(error) = self.check_destination(step, self.target) {
                 record(
                     evidence,
                     StepKey::authentication(&suite.id, reference.key()),
@@ -253,15 +250,9 @@ fn bearer_value(token: &str) -> Result<HeaderValue, Diagnostic> {
 }
 
 fn login_request(login: &Login, target: &Url) -> Result<Request<Vec<u8>>, Diagnostic> {
-    let url = resolve_endpoint(
-        target,
-        login.path.as_deref().unwrap_or_default(),
-        login.url.as_deref(),
-        &login.query,
-        &BTreeMap::new(),
-    )
-    .filter(allowed_transport)
-    .ok_or(Diagnostic::AuthDestination)?;
+    let url = resolve_endpoint(target, &login.path, &login.query, &BTreeMap::new())
+        .filter(|url| allowed_transport(url) && url.origin() == target.origin())
+        .ok_or(Diagnostic::AuthDestination)?;
     let mut request = Request::builder().method(&login.method).uri(url.as_str());
     for (name, value) in &login.headers {
         if name.eq_ignore_ascii_case(header::HOST.as_str()) {

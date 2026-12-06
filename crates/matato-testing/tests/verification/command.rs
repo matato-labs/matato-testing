@@ -105,6 +105,7 @@ fn pinned_command_runs_with_owned_cleanup_and_same_saved_environment() {
     let execute = || {
         project.cli(&[
             "execute",
+            "--id",
             "widget-check",
             "--profile",
             "managed",

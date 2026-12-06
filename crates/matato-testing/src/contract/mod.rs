@@ -17,10 +17,10 @@ use std::{
 };
 
 pub use catalog::Selection;
-pub(crate) use catalog::{lookup, suite_dir};
+pub(crate) use catalog::{lookup, suite_dir, suite_ids};
 pub(crate) use load::{
-    Binding, Inputs, Kind, normalized, preflight, saved_identity, validate_candidate,
-    verified_candidate,
+    Binding, Inputs, Kind, normalized, preflight, requires_direct_origin, saved_identity,
+    validate_candidate, verified_candidate,
 };
 pub use load::{Bindings, Resolved};
 pub use result::{Cleanup, Revision, ScenarioResult, Status};
@@ -170,17 +170,14 @@ pub enum Selector {
 }
 
 impl Selector {
-    pub fn parse(value: &str) -> Result<Self, &'static str> {
-        match value {
-            "*" => Ok(Self::All),
-            id if validate_id(id).is_ok() => Ok(Self::Id(id.into())),
-            _ => Err("expected one suite or scenario ID, or *"),
-        }
+    pub fn id(value: &str) -> Result<Self, &'static str> {
+        validate_id(value).map_err(|_| "expected a valid suite or scenario ID")?;
+        Ok(Self::Id(value.into()))
     }
 
     pub fn label(&self) -> &str {
         match self {
-            Self::All => "*",
+            Self::All => "--all",
             Self::Id(id) => id,
         }
     }

@@ -13,17 +13,11 @@ pub(super) const BODY_LIMIT: u64 = 1024 * 1024;
 pub(super) fn resolve_endpoint(
     target: &Url,
     path: &str,
-    absolute: Option<&str>,
     query: &[(String, String)],
     captured: &Captures,
 ) -> Option<Url> {
-    let mut url = if let Some(url) = absolute {
-        Url::parse(url).ok()?
-    } else {
-        let mut url = target.clone();
-        url.set_path(&request_path(path, target, captured)?);
-        url
-    };
+    let mut url = target.clone();
+    url.set_path(&request_path(path, target, captured)?);
     if !query.is_empty() {
         url.query_pairs_mut().extend_pairs(query);
     }

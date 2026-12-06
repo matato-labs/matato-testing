@@ -1,8 +1,9 @@
-use super::{Capture, MAX_TIMEOUT_MS, default_timeout, pointer, valid_header, validate_id};
+use super::{
+    Capture, MAX_TIMEOUT_MS, default_timeout, pointer, request_path, valid_header, validate_id,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use url::Url;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,7 +21,7 @@ pub struct SocketStep {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Connect {
-        url: String,
+        path: String,
         #[serde(default)]
         headers: Vec<(String, String)>,
     },
@@ -61,8 +62,10 @@ impl SocketStep {
         if !(1..=MAX_TIMEOUT_MS).contains(&self.timeout_ms) {
             return Err("invalid WebSocket timeout_ms".into());
         }
-        if let Action::Connect { url, headers } = &self.websocket {
-            socket_url(url)?;
+        if let Action::Connect { path, headers } = &self.websocket {
+            if !request_path(path) {
+                return Err("invalid WebSocket path".into());
+            }
             if headers
                 .iter()
                 .any(|(name, value)| !valid_header(name, value))
@@ -126,19 +129,4 @@ impl Expectation {
         }
         Ok(())
     }
-}
-
-pub(crate) fn socket_url(value: &str) -> Result<Url, &'static str> {
-    let url = Url::parse(value).map_err(|_| "invalid WebSocket URL")?;
-    if !matches!(url.scheme(), "ws" | "wss")
-        || !value.starts_with(&format!("{}://", url.scheme()))
-        || url.host().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || value.contains(['\\', ' ', '\n', '\r', '\t'])
-    {
-        return Err("expected an absolute ws or wss URL without credentials or fragment");
-    }
-    Ok(url)
 }

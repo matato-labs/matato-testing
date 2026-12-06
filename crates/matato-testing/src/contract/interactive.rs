@@ -1,5 +1,6 @@
 //! Direct browser suites declare actions, never a target or executable code.
 use super::{
+    Bindings,
     browser::{Selector, parse_origin},
     http::{literal_path, path_segment},
     validate_id,
@@ -23,15 +24,13 @@ pub enum Target {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Manifest {
+pub(super) struct Manifest {
     #[serde(rename = "kind")]
     _kind: Kind,
     id: String,
     #[serde(default, deserialize_with = "present_string")]
     fixture: Option<String>,
-    #[serde(default, deserialize_with = "present_string")]
-    origin: Option<String>,
-    scenarios: Vec<Scenario>,
+    pub(super) scenarios: Vec<Scenario>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,16 +83,15 @@ fn default_timeout() -> u64 {
     super::browser::DEFAULT_TIMEOUT_MS
 }
 
-impl Suite {
+impl Manifest {
     pub(super) fn parse(bytes: &[u8], id: &str) -> Result<Self, &'static str> {
         let invalid = "invalid interactive browser manifest";
-        let wire: Manifest = serde_json::from_slice(bytes).map_err(|_| invalid)?;
-        let target = match (wire.fixture, wire.origin) {
-            (Some(fixture), None) if valid_id(&fixture) => Target::Managed(fixture),
-            (None, Some(origin)) => Target::Existing(existing_origin(&origin).ok_or(invalid)?),
-            _ => return Err(invalid),
-        };
-        if wire.id != id || !valid_id(id) || !(1..=16).contains(&wire.scenarios.len()) {
+        let wire: Self = serde_json::from_slice(bytes).map_err(|_| invalid)?;
+        if wire.fixture.as_deref().is_some_and(|id| !valid_id(id))
+            || wire.id != id
+            || !valid_id(id)
+            || !(1..=16).contains(&wire.scenarios.len())
+        {
             return Err(invalid);
         }
         let mut ids = BTreeSet::new();
@@ -104,10 +102,39 @@ impl Suite {
         {
             return Err(invalid);
         }
-        Ok(Self {
-            id: wire.id,
+        Ok(wire)
+    }
+
+    pub(super) fn bind(self, bindings: &Bindings) -> Result<Suite, &'static str> {
+        let target = match self.fixture {
+            Some(fixture) => {
+                let supplied = bindings
+                    .fixture
+                    .as_ref()
+                    .ok_or("interactive browser suite requires --fixture")?;
+                if supplied != &fixture {
+                    return Err("interactive browser fixture does not match manifest");
+                }
+                if bindings.origin.is_some() {
+                    return Err("unused binding option for selected suite");
+                }
+                Target::Managed(fixture)
+            }
+            None => {
+                if bindings.fixture.is_some() {
+                    return Err("unused binding option for selected suite");
+                }
+                let origin = bindings
+                    .origin
+                    .as_deref()
+                    .ok_or("interactive browser suite requires --origin")?;
+                Target::Existing(existing_origin(origin).ok_or("invalid browser origin")?)
+            }
+        };
+        Ok(Suite {
+            id: self.id,
             target,
-            scenarios: wire.scenarios,
+            scenarios: self.scenarios,
         })
     }
 }

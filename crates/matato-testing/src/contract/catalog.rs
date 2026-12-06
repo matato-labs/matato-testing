@@ -31,9 +31,11 @@ pub(crate) fn suite_dir(id: &str) -> String {
     Layout::Suite.directory(id)
 }
 
-fn parents(root: &Path) -> Result<Vec<(Layout, PathBuf)>, &'static str> {
+const LAYOUTS: &[Layout] = &[Layout::Suite, Layout::Scenario];
+
+fn parents(root: &Path, layouts: &[Layout]) -> Result<Vec<(Layout, PathBuf)>, &'static str> {
     let mut parents = Vec::new();
-    for layout in [Layout::Suite, Layout::Scenario] {
+    for &layout in layouts {
         match load::real_path(root, layout.parent(), true) {
             Ok(path) => parents.push((layout, path)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -46,7 +48,7 @@ fn parents(root: &Path) -> Result<Vec<(Layout, PathBuf)>, &'static str> {
 pub(super) fn locate(root: &Path, id: &str) -> Result<Option<Layout>, &'static str> {
     validate_id(id).map_err(|_| "invalid selector ID")?;
     let mut found = None;
-    for (layout, path) in parents(root)? {
+    for (layout, path) in parents(root, LAYOUTS)? {
         match fs::symlink_metadata(path.join(id)) {
             Ok(meta) if meta.is_dir() || meta.is_symlink() => {
                 if found.replace(layout).is_some() {
@@ -61,9 +63,13 @@ pub(super) fn locate(root: &Path, id: &str) -> Result<Option<Layout>, &'static s
     Ok(found)
 }
 
-fn discover(root: &Path) -> Result<BTreeSet<String>, &'static str> {
+pub(crate) fn suite_ids(root: &Path) -> Result<BTreeSet<String>, &'static str> {
+    discover(root, &[Layout::Suite])
+}
+
+fn discover(root: &Path, layouts: &[Layout]) -> Result<BTreeSet<String>, &'static str> {
     let mut ids = BTreeSet::new();
-    for (_, path) in parents(root)? {
+    for (_, path) in parents(root, layouts)? {
         for entry in fs::read_dir(path).map_err(|_| "cannot read suite directory")? {
             let entry = entry.map_err(|_| "cannot read suite entry")?;
             let Ok(id) = entry.file_name().into_string() else {
@@ -101,7 +107,7 @@ pub(crate) fn lookup(root: &Path, selector: &Selector) -> Result<Vec<Selection>,
             scenario: None,
         }]);
     }
-    let ids = discover(root)?;
+    let ids = discover(root, LAYOUTS)?;
     match selector {
         Selector::All => Ok(ids
             .into_iter()

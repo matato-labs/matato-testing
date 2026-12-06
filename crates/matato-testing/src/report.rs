@@ -312,7 +312,7 @@ fn suite_line(suite: &SuiteRow, markdown: bool) -> String {
     let binding = match &suite.binding {
         Some(BindingLabel::Profile(id)) => format!("profile {}", display_label(id, markdown)),
         Some(BindingLabel::Http) => "HTTP target".into(),
-        Some(BindingLabel::BrowserOrigin) => "saved browser origin".into(),
+        Some(BindingLabel::BrowserOrigin) => "runtime browser origin".into(),
         Some(BindingLabel::BrowserFixture(id)) => {
             format!("browser fixture {}", display_label(id, markdown))
         }
@@ -342,6 +342,12 @@ fn first_error(run: &RunSummary, evidence: Option<&Evidence>, markdown: bool) ->
         if let (Some(Status::Fail | Status::Blocked), Some(diagnostic)) =
             (suite.verdict, suite.diagnostic)
         {
+            if diagnostic == Diagnostic::MissingOrigin {
+                return Some(format!(
+                    "{}: {diagnostic}",
+                    display_label(&suite.id, markdown)
+                ));
+            }
             return Some(
                 authentication_issue(suite, evidence, markdown)
                     .unwrap_or_else(|| diagnostic.to_string()),
@@ -356,6 +362,15 @@ fn first_error(run: &RunSummary, evidence: Option<&Evidence>, markdown: bool) ->
             .find(|s| matches!(s.status, StepStatus::Fail | StepStatus::Blocked))
     {
         return Some(step_line(step, evidence, markdown, false));
+    }
+    if run.diagnostic == Some(Diagnostic::NoEligibleSuites)
+        && let Some(suite) = run.suites.iter().find(|suite| suite.diagnostic.is_some())
+    {
+        return Some(format!(
+            "no eligible suites; {}: {}",
+            display_label(&suite.id, markdown),
+            suite.diagnostic?
+        ));
     }
     run.diagnostic.map(|d| d.to_string())
 }

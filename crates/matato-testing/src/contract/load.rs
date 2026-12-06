@@ -168,6 +168,8 @@ pub(crate) enum Kind {
 
 #[derive(Default)]
 pub struct Bindings {
+    pub origin: Option<String>,
+    pub auth_origin: Option<String>,
     pub profile: Option<String>,
     pub url: Option<String>,
     pub fixture: Option<String>,
@@ -183,12 +185,23 @@ impl Bindings {
         }
     }
 
-    pub(crate) fn unused(&self, kind: Kind) -> bool {
-        match kind {
-            Kind::Command => self.url.is_some() || self.fixture.is_some(),
-            Kind::Http => self.profile.is_some() || self.fixture.is_some(),
-            Kind::Browser => self.profile.is_some(),
-            Kind::InteractiveBrowser => self.profile.is_some() || self.url.is_some(),
+    pub(crate) fn unused(&self, identity: &Identity) -> bool {
+        let direct_origin = self.origin.is_some() || self.auth_origin.is_some();
+        match identity.kind {
+            Kind::Command => direct_origin || self.url.is_some() || self.fixture.is_some(),
+            Kind::Http => {
+                self.profile.is_some()
+                    || self.fixture.is_some()
+                    || if identity.direct_http {
+                        self.url.is_some()
+                    } else {
+                        direct_origin
+                    }
+            }
+            Kind::Browser => direct_origin || self.profile.is_some(),
+            Kind::InteractiveBrowser => {
+                self.auth_origin.is_some() || self.profile.is_some() || self.url.is_some()
+            }
         }
     }
 }
@@ -245,6 +258,13 @@ pub(super) fn manifest(root: &Path, id: &str) -> Result<(Vec<u8>, Layout), &'sta
     Ok((bytes, layout))
 }
 
+// Classify a catalog entry without materializing its recipe or resolving a binding.
+pub(crate) fn requires_direct_origin(root: &Path, id: &str) -> bool {
+    manifest(root, id)
+        .and_then(|(bytes, _)| manifest_parts(&bytes, id))
+        .is_ok_and(|(direct_http, _, _)| direct_http)
+}
+
 pub(crate) fn saved_identity(root: &Path, id: &str) -> Result<Identity, &'static str> {
     let (bytes, _) = manifest(root, id)?;
     let h = identity(&bytes, id)?;
@@ -268,7 +288,7 @@ pub(crate) fn saved_identity(root: &Path, id: &str) -> Result<Identity, &'static
             load_http(&bytes, &h, id)?;
         }
         Kind::InteractiveBrowser => {
-            super::interactive::Suite::parse(&bytes, id)?;
+            super::interactive::Manifest::parse(&bytes, id)?;
         }
         Kind::Browser => {
             super::browser::BrowserSuite::parse(&bytes, id)
@@ -449,23 +469,11 @@ pub(crate) fn preflight(
             return Err("direct HTTP suites do not use a sidecar");
         }
         let suite = load_http(&bytes, &h, id)?;
-        return super::http::resolve_direct(suite, bindings.url.as_deref());
+        return super::http::resolve_direct(suite, bindings);
     }
     if h.kind == Kind::InteractiveBrowser {
-        let suite = super::interactive::Suite::parse(&bytes, id)?;
-        match (&suite.target, bindings.fixture.as_deref()) {
-            (super::interactive::Target::Managed(_), None) => {
-                return Err("interactive browser suite requires --fixture");
-            }
-            (super::interactive::Target::Managed(expected), Some(actual)) if expected != actual => {
-                return Err("interactive browser fixture does not match manifest");
-            }
-            (super::interactive::Target::Existing(_), Some(_)) => {
-                return Err("unused binding option for selected suite");
-            }
-            _ => (),
-        }
-        return Ok(Resolved::InteractiveBrowser(suite));
+        let manifest = super::interactive::Manifest::parse(&bytes, id)?;
+        return manifest.bind(bindings).map(Resolved::InteractiveBrowser);
     }
     let mut binding = match h.kind {
         Kind::InteractiveBrowser => unreachable!(),

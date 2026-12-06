@@ -1,10 +1,9 @@
-use super::{Kind, Selector, load, lookup, manifest_parts, project_root, validate_id};
+use super::{Kind, Selection, load, manifest_parts, validate_id};
 use serde::Deserialize;
 use std::path::Path;
 
 pub(crate) struct Review {
     pub suite: String,
-    pub origin: Option<url::Url>,
     pub scenarios: Vec<Scenario>,
 }
 
@@ -25,22 +24,13 @@ pub(crate) struct Step {
     pub action: Option<&'static str>,
 }
 
-pub(crate) fn read(root: &Path, id: &str) -> Result<Review, &'static str> {
-    validate_id(id).map_err(|_| "expected a suite or scenario ID")?;
-    let root = project_root(root)?;
-    let selected = lookup(&root, &Selector::Id(id.into()))?
-        .pop()
-        .ok_or("unknown suite or scenario ID")?;
-    let (bytes, _) = load::manifest(&root, &selected.suite)?;
+pub(crate) fn read(root: &Path, selected: Selection) -> Result<Review, &'static str> {
+    let (bytes, _) = load::manifest(root, &selected.suite)?;
     let (_, kind, scenarios) = manifest_parts(&bytes, &selected.suite)?;
     let id = selected.scenario.as_deref();
-    let mut origin = None;
     let scenarios = if kind == Kind::InteractiveBrowser {
-        let suite = super::interactive::Suite::parse(&bytes, &selected.suite)?;
-        if let super::interactive::Target::Existing(url) = suite.target {
-            origin = Some(url);
-        }
-        suite
+        let manifest = super::interactive::Manifest::parse(&bytes, &selected.suite)?;
+        manifest
             .scenarios
             .into_iter()
             .filter(|scenario| id.is_none_or(|id| scenario.id == id))
@@ -58,7 +48,6 @@ pub(crate) fn read(root: &Path, id: &str) -> Result<Review, &'static str> {
     }
     Ok(Review {
         suite: selected.suite,
-        origin,
         scenarios,
     })
 }
