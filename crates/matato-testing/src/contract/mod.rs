@@ -19,14 +19,15 @@ use std::{
 pub use catalog::Selection;
 pub(crate) use catalog::{lookup, suite_dir, suite_ids};
 pub(crate) use load::{
-    Binding, Inputs, Kind, normalized, preflight, requires_direct_origin, saved_identity,
-    validate_candidate, verified_candidate,
+    Binding, Inputs, Kind, SavedManifest, normalized, preflight, validate_candidate,
+    verified_candidate,
 };
 pub use load::{Bindings, Resolved};
 pub use result::{Cleanup, Revision, ScenarioResult, Status};
 
 pub use version::VERSION;
 pub const MAX_TIMEOUT_MS: u64 = 300_000;
+pub(crate) const UNUSED_BINDING: &str = "unused binding option for selected suite";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -2,7 +2,7 @@
 
 pub use crate::contract::{Bindings, Resolved, Selection, Selector};
 use crate::{
-    contract::{self, Cleanup, Status},
+    contract::{self, Cleanup, Kind, SavedManifest, Status, UNUSED_BINDING},
     evidence::{Diagnostic, Evidence, SafeLabel, SafeScenarioResult, SuiteOutcome},
     report::{self, BindingLabel, RunSummary, SuiteRow},
     runtime,
@@ -56,12 +56,19 @@ impl Execution {
         #[cfg(target_os = "linux")]
         runtime::install_ctrl_c_handler().map_err(|_| "cannot install cancellation handler")?;
         let start = Instant::now();
-        // A missing shared origin must not allow earlier, independently bound suites to run.
+        let manifests = selection
+            .iter()
+            .map(|item| SavedManifest::read(&self.root, &item.suite))
+            .collect::<Vec<_>>();
+        let planned = selection.iter().zip(&manifests);
+        // Use the same manifests for the shared origin check and dispatch.
         if wildcard
             && self.bindings.origin.is_none()
-            && let Some(item) = selection
-                .iter()
-                .find(|item| contract::requires_direct_origin(&self.root, &item.suite))
+            && let Some((item, _)) = planned.clone().find(|(_, manifest)| {
+                manifest
+                    .as_ref()
+                    .is_ok_and(|saved| saved.identity.direct_http)
+            })
         {
             return Ok(Schedule {
                 verdict: Status::Blocked,
@@ -74,9 +81,15 @@ impl Execution {
                 }],
             });
         }
-        let rows = selection
-            .iter()
-            .map(|item| self.run_row(item, wildcard, &mut dispatch))
+        let rows = planned
+            .map(|(item, saved)| {
+                self.run_row(
+                    item,
+                    saved.as_ref().map_err(|error| *error),
+                    wildcard,
+                    &mut dispatch,
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let verdict = rows
             .iter()
@@ -108,11 +121,12 @@ impl Execution {
     fn run_row<'a, T>(
         &self,
         item: &'a Selection,
+        saved: Result<&SavedManifest, &'static str>,
         wildcard: bool,
         dispatch: impl FnOnce(Resolved, &str) -> Observed<T>,
     ) -> Result<Row<'a, T>, &'static str> {
         let started = Instant::now();
-        let disposition = self.run_selected(item, wildcard, dispatch)?;
+        let disposition = self.run_selected(item, saved, wildcard, dispatch)?;
         let elapsed = match &disposition {
             Disposition::NotRun | Disposition::Excluded(_) => None,
             _ => Some(started.elapsed()),
@@ -127,21 +141,29 @@ impl Execution {
     fn run_selected<T>(
         &self,
         item: &Selection,
+        saved: Result<&SavedManifest, &'static str>,
         wildcard: bool,
         dispatch: impl FnOnce(Resolved, &str) -> Observed<T>,
     ) -> Result<Disposition<T>, &'static str> {
         if runtime::is_cancelled() {
             return Ok(Disposition::NotRun);
         }
-        let identity = match contract::saved_identity(&self.root, &item.suite) {
-            Ok(identity) => identity,
+        let saved = match saved {
+            Ok(saved) => saved,
             Err(error) => return Ok(Disposition::Blocked(error)),
         };
-        if let Some(disposition) = self.selection_gate(identity, wildcard)? {
+        if wildcard && saved.identity.kind == Kind::InteractiveBrowser {
+            return Ok(Disposition::Excluded(Diagnostic::ExplicitSelectionRequired));
+        }
+        if let Err(error) = saved.validate(&item.suite) {
+            return Ok(Disposition::Blocked(error));
+        }
+        if let Some(disposition) = self.selection_gate(&saved.identity, wildcard)? {
             return Ok(disposition);
         }
-        let mut suite = match contract::preflight(&self.root, &item.suite, &self.bindings) {
+        let mut suite = match contract::preflight(&self.root, &item.suite, &self.bindings, saved) {
             Ok(suite) => suite,
+            Err(UNUSED_BINDING) => return Err(UNUSED_BINDING),
             Err(error) => return Ok(Disposition::Blocked(error)),
         };
         if let Some(id) = &item.scenario
@@ -159,32 +181,27 @@ impl Execution {
 
     fn selection_gate<T>(
         &self,
-        identity: contract::Identity,
+        identity: &contract::Identity,
         wildcard: bool,
     ) -> Result<Option<Disposition<T>>, &'static str> {
-        if wildcard && identity.kind == contract::Kind::InteractiveBrowser {
-            return Ok(Some(Disposition::Excluded(EXPLICIT_BROWSER)));
-        }
         if identity.direct_http && self.bindings.origin.is_none() {
             return Ok(Some(Disposition::Blocked(MISSING_ORIGIN)));
         }
         if wildcard && !identity.direct_http && !self.bindings.supplied(identity.kind) {
             let reason = match identity.kind {
-                contract::Kind::Command => "excluded: command suite requires --profile",
-                contract::Kind::Http => "excluded: HTTP suite requires --url",
-                contract::Kind::Browser => "excluded: browser suite requires --url and --fixture",
-                contract::Kind::InteractiveBrowser => unreachable!(),
+                Kind::Command => Diagnostic::ExcludedCommandProfile,
+                Kind::Http => Diagnostic::ExcludedHttpUrl,
+                Kind::Browser => Diagnostic::ExcludedBrowserBinding,
+                Kind::InteractiveBrowser => unreachable!(),
             };
             return Ok(Some(Disposition::Excluded(reason)));
         }
-        if !wildcard && self.bindings.unused(&identity) {
-            return Err("unused binding option for selected suite");
+        if !wildcard && self.bindings.unused(identity) {
+            return Err(UNUSED_BINDING);
         }
         Ok(None)
     }
 }
-
-const EXPLICIT_BROWSER: &str = "interactive browser requires explicit selection";
 
 const MISSING_ORIGIN: &str = "direct suite requires --origin";
 
@@ -213,7 +230,7 @@ pub struct Observed<T> {
 }
 
 pub enum Disposition<T> {
-    Excluded(&'static str),
+    Excluded(Diagnostic),
     NotRun,
     Blocked(&'static str),
     Observed(Observed<T>),
@@ -420,7 +437,8 @@ fn safe_diagnostic(error: &'static str) -> Diagnostic {
         _ if error.contains("verification") || error.contains("verified revision") => {
             Diagnostic::InvalidVerification
         }
-        "unused binding option for selected suite"
+        "suite manifest changed during execution" => Diagnostic::ChangedManifest,
+        UNUSED_BINDING
         | "supplied binding does not match the verified binding"
         | "unknown profile"
         | "invalid HTTP base URL"
@@ -460,11 +478,7 @@ fn suite_row(row: Row<'_, (BindingLabel, SuiteOutcome)>) -> SuiteRow {
         Disposition::Blocked(error) => result.diagnostic = Some(safe_diagnostic(error)),
         Disposition::Excluded(reason) => {
             result.verdict = None;
-            result.diagnostic = Some(if reason == EXPLICIT_BROWSER {
-                Diagnostic::ExplicitSelectionRequired
-            } else {
-                Diagnostic::ExcludedNoBinding
-            });
+            result.diagnostic = Some(reason);
         }
         Disposition::NotRun => result.diagnostic = Some(Diagnostic::Cancelled),
     }

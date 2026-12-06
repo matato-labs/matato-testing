@@ -517,6 +517,41 @@ fn latest_snapshot_keeps_writes_inside_the_project() {
 }
 
 #[test]
+fn execute_all_blocks_a_suite_whose_manifest_changes_during_replay() {
+    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", http.local_addr().unwrap());
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    save_http_entry(root, "suites", "a-first", &[("first", "/first")]);
+    save_http_entry(root, "suites", "z-last", &[("last", "/last")]);
+
+    let project_root = root.to_path_buf();
+    let server = thread::spawn(move || {
+        let request = receive_request(&http, "/first");
+        save_http_entry(&project_root, "suites", "z-last", &[("last", "/changed")]);
+        respond(request, "200 OK");
+        http
+    });
+
+    let output = catalog_cli(root, &["execute", "--all", "--origin", &origin]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let report = latest_report(&stdout, &root.join(".matato-testing/results"));
+    assert_eq!(report["suites"][0]["status"], "pass");
+    assert_eq!(report["suites"][1]["status"], "blocked");
+    assert_eq!(
+        report["suites"][1]["diagnostic"],
+        "suite manifest changed during execution"
+    );
+    let http = server.join().unwrap();
+    http.set_nonblocking(true).unwrap();
+    assert_eq!(
+        http.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
 fn execute_all_reports_live_progress_in_catalog_and_declaration_order() {
     let http = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", http.local_addr().unwrap());
@@ -533,6 +568,19 @@ fn execute_all_reports_live_progress_in_catalog_and_declaration_order() {
         "a-slow",
         &[("order.first", "/slow")],
     );
+    let browser = project.path().join(".matato-testing/suites/z-browser");
+    fs::create_dir_all(&browser).unwrap();
+    fs::write(
+        browser.join("suite.json"),
+        serde_json::json!({
+            "kind": "interactive_browser",
+            "id": "z-browser",
+            "origin": "http://localhost:8000",
+            "scenarios": []
+        })
+        .to_string(),
+    )
+    .unwrap();
     commit_manifests(project.path());
 
     let (release, gate) = mpsc::channel();
@@ -593,5 +641,7 @@ fn execute_all_reports_live_progress_in_catalog_and_declaration_order() {
     assert_eq!(report["status"], "fail");
     assert_eq!(report["suites"][0]["id"], "a-slow");
     assert_eq!(report["suites"][1]["id"], "order-flow");
+    assert_eq!(report["suites"][2]["id"], "z-browser");
+    assert_eq!(report["suites"][2]["status"], "excluded");
     assert_eq!(report["selector"], "--all");
 }

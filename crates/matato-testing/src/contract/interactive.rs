@@ -1,6 +1,6 @@
 //! Direct browser suites declare actions, never a target or executable code.
 use super::{
-    Bindings,
+    Bindings, UNUSED_BINDING,
     browser::{Selector, parse_origin},
     http::{literal_path, path_segment},
     validate_id,
@@ -108,6 +108,9 @@ impl Manifest {
     pub(super) fn bind(self, bindings: &Bindings) -> Result<Suite, &'static str> {
         let target = match self.fixture {
             Some(fixture) => {
+                if bindings.origin.is_some() {
+                    return Err(UNUSED_BINDING);
+                }
                 let supplied = bindings
                     .fixture
                     .as_ref()
@@ -115,14 +118,11 @@ impl Manifest {
                 if supplied != &fixture {
                     return Err("interactive browser fixture does not match manifest");
                 }
-                if bindings.origin.is_some() {
-                    return Err("unused binding option for selected suite");
-                }
                 Target::Managed(fixture)
             }
             None => {
                 if bindings.fixture.is_some() {
-                    return Err("unused binding option for selected suite");
+                    return Err(UNUSED_BINDING);
                 }
                 let origin = bindings
                     .origin

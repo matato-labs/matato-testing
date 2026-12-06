@@ -61,20 +61,27 @@ fn describes_interactive_suites_without_target_and_rejects_unsupported_steps() {
     assert!(!report.contains("Synthetic Alpha"));
     assert!(!root.join(".matato-testing/results").exists());
 
-    let execute = |args: &[&str]| {
+    let execute = |args: &[&str], code| {
         result(
             cli(root)
                 .args(["execute", "--id", SCENARIO])
                 .args(args)
                 .output()
                 .unwrap(),
-            2,
+            code,
         )
     };
-    assert!(execute(&["--origin", "http://localhost:8000"]).contains("required binding missing"));
+    assert!(execute(&[], 2).contains("required binding missing"));
     assert!(
-        execute(&["--fixture", FIXTURE, "--origin", "http://localhost:8000"])
+        execute(&["--origin", "http://localhost:8000"], 3)
             .contains("binding is invalid or does not match")
+    );
+    assert!(
+        execute(
+            &["--fixture", FIXTURE, "--origin", "http://localhost:8000"],
+            3
+        )
+        .contains("binding is invalid or does not match")
     );
 
     let step = &mut suite["scenarios"][0]["steps"][0];
@@ -88,7 +95,7 @@ fn describes_interactive_suites_without_target_and_rejects_unsupported_steps() {
         3,
     );
     assert!(report.contains("invalid interactive browser manifest"));
-    assert!(execute(&["--fixture", FIXTURE]).contains("invalid or unsupported suite manifest"));
+    assert!(execute(&["--fixture", FIXTURE], 2).contains("invalid or unsupported suite manifest"));
 }
 
 #[test]
@@ -109,7 +116,7 @@ fn existing_app_requires_an_explicit_selection_and_a_runtime_origin() {
     assert!(!output.contains("Synthetic Alpha"));
     assert!(!root.join(".matato-testing/results").exists());
 
-    let execute = |args: &[&str]| {
+    let execute = |args: &[&str], code| {
         result(
             cli(root)
                 .env_remove("MATATO_BROWSER_DRIVER_DIR")
@@ -117,24 +124,28 @@ fn existing_app_requires_an_explicit_selection_and_a_runtime_origin() {
                 .args(args)
                 .output()
                 .unwrap(),
-            2,
+            code,
         )
     };
     let origin = "http://localhost:8000";
-    assert!(execute(&["--all", "--origin", origin]).contains("requires explicit selection"));
-    assert!(execute(&["--id", SCENARIO]).contains("requires --origin"));
+    assert!(execute(&["--all", "--origin", origin], 2).contains("requires explicit selection"));
+    assert!(execute(&["--id", SCENARIO], 2).contains("requires --origin"));
     let mismatch = "binding is invalid or does not match";
     assert!(
-        execute(&["--id", SCENARIO, "--fixture", FIXTURE, "--origin", origin]).contains(mismatch)
+        execute(
+            &["--id", SCENARIO, "--fixture", FIXTURE, "--origin", origin],
+            3
+        )
+        .contains(mismatch)
     );
-    assert!(execute(&["--id", SCENARIO, "--origin", origin]).contains("platform unavailable"));
+    assert!(execute(&["--id", SCENARIO, "--origin", origin], 2).contains("platform unavailable"));
 
     for origin in [
         "https://user:pass@matato-pi.example.invalid",
         "https://matato-pi.example.invalid/settings",
         "http://matato-pi.example.invalid",
     ] {
-        let output = execute(&["--id", SCENARIO, "--origin", origin]);
+        let output = execute(&["--id", SCENARIO, "--origin", origin], 2);
         assert!(
             output.contains(mismatch) && !output.contains(origin),
             "{output}"
@@ -143,6 +154,18 @@ fn existing_app_requires_an_explicit_selection_and_a_runtime_origin() {
     suite["origin"] = json!(origin);
     save(root, &suite);
     assert!(result(describe(), 3).contains("invalid interactive browser manifest"));
+    let bulk = execute(&["--all", "--origin", origin], 2);
+    assert!(bulk.contains("no eligible suites"), "{bulk}");
+    assert!(bulk.contains("requires explicit selection"), "{bulk}");
+    let report: Value = serde_json::from_slice(
+        &fs::read(root.join(".matato-testing/results/latest.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(report["suites"][0]["status"], "excluded");
+    assert!(
+        execute(&["--id", SCENARIO, "--origin", origin], 2)
+            .contains("invalid or unsupported suite manifest")
+    );
 }
 
 #[cfg(all(feature = "browser", target_os = "linux"))]

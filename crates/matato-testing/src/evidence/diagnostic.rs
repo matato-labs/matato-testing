@@ -14,7 +14,10 @@ pub enum Diagnostic {
     CandidateAttempted,
     MissingBinding,
     BindingMismatch,
-    ExcludedNoBinding,
+    ChangedManifest,
+    ExcludedCommandProfile,
+    ExcludedHttpUrl,
+    ExcludedBrowserBinding,
     ExplicitSelectionRequired,
     MissingOrigin,
     NoEligibleSuites,
@@ -43,6 +46,7 @@ impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(
             self.preflight_message()
+                .or_else(|| self.selection_message())
                 .or_else(|| self.auth_message())
                 .unwrap_or_else(|| self.replay_message()),
         )
@@ -67,7 +71,16 @@ impl Diagnostic {
             Self::CandidateAttempted => "candidate already attempted or could not be reserved",
             Self::MissingBinding => "required binding missing",
             Self::BindingMismatch => "binding is invalid or does not match",
-            Self::ExcludedNoBinding => "excluded: no binding for this format",
+            Self::ChangedManifest => "suite manifest changed during execution",
+            _ => return None,
+        })
+    }
+
+    fn selection_message(self) -> Option<&'static str> {
+        Some(match self {
+            Self::ExcludedCommandProfile => "excluded: command suite requires --profile",
+            Self::ExcludedHttpUrl => "excluded: HTTP suite requires --url",
+            Self::ExcludedBrowserBinding => "excluded: browser suite requires --url and --fixture",
             Self::ExplicitSelectionRequired => {
                 "excluded: interactive browser requires explicit selection"
             }

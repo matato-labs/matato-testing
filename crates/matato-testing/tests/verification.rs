@@ -262,6 +262,13 @@ fn publishes_exact_full_pass_and_replays_without_policy() {
     assert_eq!(fs::read(&sidecar_path).unwrap(), verification);
     fs::remove_file(project.path("fixture.json")).unwrap();
 
+    let (path, report) = read_report(project.cli(&["execute", "--all"]), 2);
+    let exclusion = "excluded: HTTP suite requires --url";
+    assert!(report.contains(exclusion), "{report}");
+    let latest: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(latest["suites"][0]["status"], "excluded");
+    assert_eq!(latest["suites"][0]["diagnostic"], exclusion);
+
     // widget-check sorts first and has its verified binding. It must not run.
     save_scenario(
         &project,

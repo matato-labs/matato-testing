@@ -10,7 +10,7 @@
     └── read-job/suite.json
 ```
 
-Existing `.matato-testing/suites/<suite-id>/suite.json` files still work and can contain multiple scenarios. Do not reuse a directory ID across both locations.
+The named-suite layout, `.matato-testing/suites/<suite-id>/suite.json`, can contain multiple scenarios. Direct HTTP manifests in either layout must store paths, not `base_url` or absolute destinations. Supply the app origin with `--origin` when you execute a suite. Do not reuse a directory ID across both locations.
 
 This example publishes a job, captures its ID, and polls for the result. Use endpoints and test data from your application.
 
