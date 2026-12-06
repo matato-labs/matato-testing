@@ -1,15 +1,50 @@
 //! A read-only view of saved scenario descriptions. Never resolves a target.
 
-use crate::{contract::review, evidence::SafeLabel, terminal};
+use crate::{
+    contract::{self, Selector, review},
+    evidence::SafeLabel,
+    terminal,
+};
 use comfy_table::Table;
 use std::{fmt::Write, path::Path};
 
-pub fn run(root: &Path, id: &str) -> Result<String, &'static str> {
-    let review = review::read(root, id)?;
-    let mut output = format!("Suite: {}\n", SafeLabel::id(&review.suite).as_str());
-    if let Some(origin) = review.origin {
-        let _ = writeln!(output, "Saved browser origin: {origin}");
+pub enum Request {
+    Suites,
+    Scenarios(Selector),
+    Details(Selector),
+}
+
+pub fn run(root: &Path, request: Request) -> Result<String, &'static str> {
+    let root = contract::project_root(root)?;
+    let mut output = String::new();
+    let (selector, ids_only) = match request {
+        Request::Suites => {
+            for id in contract::suite_ids(&root)? {
+                let _ = writeln!(output, "{id}");
+            }
+            return Ok(output);
+        }
+        Request::Scenarios(selector) => (selector, true),
+        Request::Details(selector) => (selector, false),
+    };
+    for selection in contract::lookup(&root, &selector)? {
+        let review = review::read(&root, selection)?;
+        if ids_only {
+            for scenario in review.scenarios {
+                let _ = writeln!(output, "{}", scenario.id);
+            }
+        } else {
+            if !output.is_empty() {
+                output.push('\n');
+            }
+            details(&mut output, &review);
+        }
     }
+    Ok(output)
+}
+
+fn details(output: &mut String, review: &review::Review) {
+    let _ = writeln!(output, "Suite: {}", SafeLabel::id(&review.suite).as_str());
     for scenario in &review.scenarios {
         let title = SafeLabel::id(&scenario.id);
         let description = plain(scenario.description.as_deref(), "No description.");
@@ -20,7 +55,6 @@ pub fn run(root: &Path, id: &str) -> Result<String, &'static str> {
             let _ = writeln!(output, "{}", step_table(scenario));
         }
     }
-    Ok(output)
 }
 
 fn step_table(scenario: &review::Scenario) -> Table {

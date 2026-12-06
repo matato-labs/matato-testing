@@ -88,10 +88,10 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
     assert!(!project.path().join(".matato-testing/drafts").exists());
 
     let root = project.path().to_str().unwrap();
-    let root_override = cli(&["describe", "order.payment-declined", "--root", root]);
+    let root_override = cli(&["describe", "--id", "order.payment-declined", "--root", root]);
     assert_eq!(root_override.status.code(), Some(3), "{root_override:?}");
 
-    let description = cli(&["describe", "order.payment-declined"]);
+    let description = cli(&["describe", "--id", "order.payment-declined"]);
     assert!(description.status.success(), "{description:?}");
     let description = String::from_utf8(description.stdout).unwrap();
     assert!(description.contains("Reject a declined payment and keep the cart open."));
@@ -117,7 +117,7 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
             .read_line(&mut address)
             .unwrap();
         let url = format!("http://{}", address.trim());
-        let output = cli(&["execute", selector, "--url", &url]);
+        let output = cli(&["execute", "--id", selector, "--origin", &url]);
         assert_eq!(output.status.code(), Some(code), "{output:?}");
         let progress = String::from_utf8_lossy(&output.stderr);
         assert!(
@@ -165,8 +165,8 @@ fn commit_manifests(project: &Path) {
     git(&["commit", "-qm", "Disposable pilot"]);
 }
 
-fn save_progress_suite(project: &Path, id: &str, http: &TcpListener, scenarios: &[(&str, &str)]) {
-    let manifest = project.join(format!(".matato-testing/suites/{id}/suite.json"));
+fn save_http_entry(project: &Path, layout: &str, id: &str, scenarios: &[(&str, &str)]) {
+    let manifest = project.join(format!(".matato-testing/{layout}/{id}/suite.json"));
     fs::create_dir_all(manifest.parent().unwrap()).unwrap();
     let scenarios: Vec<_> = scenarios
         .iter()
@@ -179,12 +179,120 @@ fn save_progress_suite(project: &Path, id: &str, http: &TcpListener, scenarios: 
     fs::write(
         manifest,
         serde_json::json!({
-            "kind": "http", "id": id, "scenarios": scenarios,
-            "base_url": format!("http://{}", http.local_addr().unwrap())
+            "kind": "http", "id": id, "scenarios": scenarios
         })
         .to_string(),
     )
     .unwrap();
+}
+
+fn catalog_cli(project: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_matato-testing"))
+        .current_dir(project)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn bare_commands_and_invalid_selectors_leave_the_previous_report_untouched() {
+    let project = tempfile::tempdir().unwrap();
+    let catalog = project.path().join(".matato-testing");
+    let results = catalog.join("results");
+    fs::create_dir_all(&results).unwrap();
+    let report = results.join("latest.json");
+    fs::write(&report, b"previous report").unwrap();
+    // Any discovery would fail on this directory.
+    fs::write(catalog.join("suites"), b"not a directory").unwrap();
+    for name in ["describe", "execute"] {
+        let output = catalog_cli(project.path(), &[name]);
+        assert!(output.status.success(), "{output:?}");
+        let usage = String::from_utf8_lossy(&output.stdout);
+        assert!(usage.contains(name) && usage.contains("--all") && usage.contains("--id"));
+    }
+    for args in [
+        &["execute", "order-flow"][..],
+        &["execute", "--all", "--id", "health"],
+        &["execute", "--id", "*"],
+        &["execute", "--origin", "https://example.test"],
+        &["describe", "--suites", "--scenarios"],
+    ] {
+        let output = catalog_cli(project.path(), args);
+        assert_eq!(output.status.code(), Some(3), "{args:?}: {output:?}");
+    }
+    assert_eq!(fs::read(report).unwrap(), b"previous report");
+}
+
+#[test]
+fn inventory_lists_saved_scenarios_and_only_named_suites_without_bindings() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    save_http_entry(root, "scenarios", "health", &[("health", "/health")]);
+    let suite = root.join(".matato-testing/suites/web/suite.json");
+    fs::create_dir_all(suite.parent().unwrap()).unwrap();
+    let scenarios = ["web.view", "web.edit"].map(|id| {
+        serde_json::json!({
+            "id": id, "description": "Check the settings page.", "steps": [
+                {"id":"open", "action":"navigate", "path":"/settings"},
+                {"id":"check", "action":"assert_url", "path":"/settings"}
+            ]
+        })
+    });
+    fs::write(
+        suite,
+        serde_json::json!({"kind":"interactive_browser", "id":"web", "scenarios":scenarios})
+            .to_string(),
+    )
+    .unwrap();
+    let results = root.join(".matato-testing/results");
+    fs::create_dir(&results).unwrap();
+    let report = results.join("latest.json");
+    fs::write(&report, b"previous report").unwrap();
+    for (flags, ids) in [
+        (&["--suites"][..], "web\n"),
+        (&["--scenarios"], "health\nweb.view\nweb.edit\n"),
+        (&["--all", "--scenarios"], "health\nweb.view\nweb.edit\n"),
+        (&["--id", "web", "--scenarios"], "web.view\nweb.edit\n"),
+        (&["--id", "web.edit", "--scenarios"], "web.edit\n"),
+    ] {
+        let args = [&["describe"][..], flags].concat();
+        let output = catalog_cli(root, &args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), ids);
+    }
+    let output = catalog_cli(root, &["describe", "--all"]);
+    assert!(output.status.success(), "{output:?}");
+    let details = String::from_utf8(output.stdout).unwrap();
+    assert!(details.contains("Check the endpoint."));
+    assert!(details.contains("Check the settings page."));
+    assert!(!details.contains("Saved browser origin"));
+    assert_eq!(fs::read(report).unwrap(), b"previous report");
+}
+
+#[test]
+fn a_directory_id_wins_over_a_matching_scenario() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    save_http_entry(root, "suites", "checkout", &[("health", "/checkout")]);
+    save_http_entry(root, "suites", "health", &[("ping", "/health")]);
+    let output = catalog_cli(root, &["describe", "--id", "health", "--scenarios"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"ping\n");
+}
+
+#[test]
+fn duplicate_scenario_ids_remain_visible_but_cannot_select_a_scenario() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    save_http_entry(root, "suites", "a", &[("ping", "/a")]);
+    save_http_entry(root, "suites", "b", &[("ping", "/b")]);
+    let list = catalog_cli(root, &["describe", "--scenarios"]);
+    assert!(list.status.success(), "{list:?}");
+    assert_eq!(list.stdout, b"ping\nping\n");
+    let output = catalog_cli(root, &["describe", "--id", "ping"]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ambiguous scenario ID"));
+    assert!(!root.join(".matato-testing/results").exists());
 }
 
 fn receive_request(http: &TcpListener, path: &str) -> TcpStream {
@@ -231,7 +339,13 @@ fn replay_saved_suite(case: &str, status: &'static str, code: i32) {
         directory.path().to_owned()
     };
     let http = TcpListener::bind("127.0.0.1:0").unwrap();
-    save_progress_suite(&project, "health-check", &http, &[("health.ok", "/health")]);
+    let origin = format!("http://{}", http.local_addr().unwrap());
+    save_http_entry(
+        &project,
+        "suites",
+        "health-check",
+        &[("health.ok", "/health")],
+    );
     fs::write(
         directory.path().join(".gitignore"),
         "**/.matato-testing/results/\n",
@@ -261,7 +375,7 @@ fn replay_saved_suite(case: &str, status: &'static str, code: i32) {
         command.output().unwrap()
     };
     let results = project.join(".matato-testing/results");
-    let description = cli(&["describe", "health.ok"]);
+    let description = cli(&["describe", "--id", "health.ok"]);
     assert!(description.status.success(), "{case}: {description:?}");
     assert!(String::from_utf8_lossy(&description.stdout).contains("Check the endpoint."));
     assert!(!results.exists(), "describe created results for {case}");
@@ -281,7 +395,7 @@ fn replay_saved_suite(case: &str, status: &'static str, code: i32) {
         }
         respond(stream, status);
     });
-    let output = cli(&["execute", "health-check"]);
+    let output = cli(&["execute", "--id", "health-check", "--origin", &origin]);
     server.join().unwrap();
     assert_eq!(output.status.code(), Some(code), "{case}: {output:?}");
     let report = latest_report(std::str::from_utf8(&output.stdout).unwrap(), &results);
@@ -358,10 +472,11 @@ fn latest_snapshot_keeps_writes_inside_the_project() {
         let marker = outside.path().join("marker");
         fs::write(&marker, b"untouched").unwrap();
         let http = TcpListener::bind("127.0.0.1:0").unwrap();
-        save_progress_suite(
+        let origin = format!("http://{}", http.local_addr().unwrap());
+        save_http_entry(
             project.path(),
+            "suites",
             "health-check",
-            &http,
             &[("health.ok", "/health")],
         );
         let results = project.path().join(".matato-testing/results");
@@ -375,7 +490,7 @@ fn latest_snapshot_keeps_writes_inside_the_project() {
         let server = thread::spawn(move || respond(receive_request(&http, "/health"), "200 OK"));
         let output = Command::new(env!("CARGO_BIN_EXE_matato-testing"))
             .current_dir(project.path())
-            .args(["execute", "health-check"])
+            .args(["execute", "--id", "health-check", "--origin", &origin])
             .output()
             .unwrap();
         server.join().unwrap();
@@ -402,36 +517,88 @@ fn latest_snapshot_keeps_writes_inside_the_project() {
 }
 
 #[test]
-fn execute_reports_live_progress_in_completion_order() {
-    let fast = TcpListener::bind("127.0.0.1:0").unwrap();
-    let slow = TcpListener::bind("127.0.0.1:0").unwrap();
+fn execute_all_blocks_a_suite_whose_manifest_changes_during_replay() {
+    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", http.local_addr().unwrap());
     let project = tempfile::tempdir().unwrap();
-    save_progress_suite(
-        project.path(),
-        "order-flow",
-        &fast,
-        &[("order.first", "/first"), ("order.second", "/second")],
+    let root = project.path();
+    save_http_entry(root, "suites", "a-first", &[("first", "/first")]);
+    save_http_entry(root, "suites", "z-last", &[("last", "/last")]);
+
+    let project_root = root.to_path_buf();
+    let server = thread::spawn(move || {
+        let request = receive_request(&http, "/first");
+        save_http_entry(&project_root, "suites", "z-last", &[("last", "/changed")]);
+        respond(request, "200 OK");
+        http
+    });
+
+    let output = catalog_cli(root, &["execute", "--all", "--origin", &origin]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let report = latest_report(&stdout, &root.join(".matato-testing/results"));
+    assert_eq!(report["suites"][0]["status"], "pass");
+    assert_eq!(report["suites"][1]["status"], "blocked");
+    assert_eq!(
+        report["suites"][1]["diagnostic"],
+        "suite manifest changed during execution"
     );
-    save_progress_suite(project.path(), "a-slow", &slow, &[("order.first", "/slow")]);
+    let http = server.join().unwrap();
+    http.set_nonblocking(true).unwrap();
+    assert_eq!(
+        http.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn execute_all_reports_live_progress_in_catalog_and_declaration_order() {
+    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", http.local_addr().unwrap());
+    let project = tempfile::tempdir().unwrap();
+    save_http_entry(
+        project.path(),
+        "suites",
+        "order-flow",
+        &[("order.second", "/second"), ("order.first", "/first")],
+    );
+    save_http_entry(
+        project.path(),
+        "suites",
+        "a-slow",
+        &[("order.first", "/slow")],
+    );
+    let browser = project.path().join(".matato-testing/suites/z-browser");
+    fs::create_dir_all(&browser).unwrap();
+    fs::write(
+        browser.join("suite.json"),
+        serde_json::json!({
+            "kind": "interactive_browser",
+            "id": "z-browser",
+            "origin": "http://localhost:8000",
+            "scenarios": []
+        })
+        .to_string(),
+    )
+    .unwrap();
     commit_manifests(project.path());
 
-    let (release_fast, gate_fast) = mpsc::channel();
-    let (release_slow, gate_slow) = mpsc::channel();
-    let fast_server = thread::spawn(move || {
-        respond(receive_request(&fast, "/first"), "200 OK");
-        let second = receive_request(&fast, "/second");
-        gate_fast.recv_timeout(Duration::from_secs(5)).unwrap();
-        respond(second, "500 Internal Server Error");
-    });
-    let slow_server = thread::spawn(move || {
-        let stream = receive_request(&slow, "/slow");
-        gate_slow.recv_timeout(Duration::from_secs(5)).unwrap();
-        respond(stream, "200 OK");
+    let (release, gate) = mpsc::channel();
+    let server = thread::spawn(move || {
+        respond(receive_request(&http, "/slow"), "200 OK");
+        for (path, status) in [
+            ("/second", "200 OK"),
+            ("/first", "500 Internal Server Error"),
+        ] {
+            let stream = receive_request(&http, path);
+            gate.recv_timeout(Duration::from_secs(5)).unwrap();
+            respond(stream, status);
+        }
     });
     let mut cli = Fixture(
         Command::new(env!("CARGO_BIN_EXE_matato-testing"))
             .current_dir(project.path())
-            .args(["execute", "*", "--suite-mode", "parallel"])
+            .args(["execute", "--all", "--origin", &origin])
             .stderr(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -444,20 +611,22 @@ fn execute_reports_live_progress_in_completion_order() {
         ["Suite", "Scenario", "Result", "Time"]
     );
     progress.next().unwrap().unwrap(); // Header separator.
-    for (expected, release) in [
-        (["order-flow", "order.first", "PASS"], Some(release_fast)),
-        (["order-flow", "order.second", "FAIL"], Some(release_slow)),
-        (["a-slow", "order.first", "PASS"], None),
-    ] {
+    for (index, expected) in [
+        ["a-slow", "order.first", "PASS"],
+        ["order-flow", "order.second", "PASS"],
+        ["order-flow", "order.first", "FAIL"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let row = progress.next().unwrap().unwrap();
         assert_eq!(row.split_whitespace().take(3).collect::<Vec<_>>(), expected);
         assert!(row.ends_with(" ms"), "{row}");
-        if let Some(release) = release {
+        if index < 2 {
             release.send(()).unwrap();
         }
     }
-    fast_server.join().unwrap();
-    slow_server.join().unwrap();
+    server.join().unwrap();
     let mut stdout = String::new();
     cli.0
         .stdout
@@ -472,4 +641,7 @@ fn execute_reports_live_progress_in_completion_order() {
     assert_eq!(report["status"], "fail");
     assert_eq!(report["suites"][0]["id"], "a-slow");
     assert_eq!(report["suites"][1]["id"], "order-flow");
+    assert_eq!(report["suites"][2]["id"], "z-browser");
+    assert_eq!(report["suites"][2]["status"], "excluded");
+    assert_eq!(report["selector"], "--all");
 }

@@ -1,15 +1,11 @@
 //! Select saved work, dispatch deterministic adapters and finalize local reports.
 
+pub use crate::contract::{Bindings, Resolved, Selection, Selector};
 use crate::{
-    contract::{self, Cleanup, Status},
+    contract::{self, Cleanup, Kind, SavedManifest, Status, UNUSED_BINDING},
     evidence::{Diagnostic, Evidence, SafeLabel, SafeScenarioResult, SuiteOutcome},
-    parallel,
     report::{self, BindingLabel, RunSummary, SuiteRow},
     runtime,
-};
-pub use crate::{
-    contract::{Bindings, Resolved, Selection, Selector},
-    parallel::RunMode,
 };
 use std::{
     path::{Path, PathBuf},
@@ -55,61 +51,46 @@ impl Execution {
         &self,
         mut dispatch: impl FnMut(Resolved, &str) -> Observed<T>,
     ) -> Result<Schedule<'_, T>, &'static str> {
-        self.schedule(|selection, wildcard| {
-            selection
-                .iter()
-                .map(|item| self.run_row(item, wildcard, false, &mut dispatch))
-                .collect()
-        })
-    }
-
-    fn execute_parallel(
-        &self,
-        evidence: &mut Evidence,
-        progress: SuiteProgress<'_>,
-    ) -> Result<Schedule<'_, (BindingLabel, SuiteOutcome)>, &'static str> {
-        const SUITE_WORKERS: usize = 8;
-        self.schedule(|selection, wildcard| {
-            let mut rows = Vec::with_capacity(selection.len());
-            for batch in selection.chunks(SUITE_WORKERS) {
-                let results = parallel::map(batch, |item| {
-                    let mut local = Evidence::transient(&self.run_id);
-                    // Give each managed lifecycle a different ownership ID.
-                    let runtime_id = contract::nonce()?;
-                    let row = self.run_row(item, wildcard, true, |suite, _| {
-                        dispatch(suite, &runtime_id, &mut local, progress)
-                    })?;
-                    Ok((row, local))
-                });
-                for (item, result) in batch.iter().zip(results) {
-                    match result {
-                        Ok(Ok((row, local))) => {
-                            merge_evidence(evidence, local);
-                            rows.push(row);
-                        }
-                        Ok(Err(error)) => return Err(error),
-                        Err(_) => rows.push(Row {
-                            selection: item,
-                            disposition: Disposition::Blocked("cannot start suite worker"),
-                            elapsed: None,
-                        }),
-                    }
-                }
-            }
-            Ok(rows)
-        })
-    }
-
-    fn schedule<'a, T>(
-        &'a self,
-        collect: impl FnOnce(&'a [Selection], bool) -> Result<Vec<Row<'a, T>>, &'static str>,
-    ) -> Result<Schedule<'a, T>, &'static str> {
         let selection = self.selection.as_ref().map_err(|error| *error)?;
         let wildcard = matches!(self.selector, Selector::All);
         #[cfg(target_os = "linux")]
         runtime::install_ctrl_c_handler().map_err(|_| "cannot install cancellation handler")?;
         let start = Instant::now();
-        let rows = collect(selection, wildcard)?;
+        let manifests = selection
+            .iter()
+            .map(|item| SavedManifest::read(&self.root, &item.suite))
+            .collect::<Vec<_>>();
+        let planned = selection.iter().zip(&manifests);
+        // Use the same manifests for the shared origin check and dispatch.
+        if wildcard
+            && self.bindings.origin.is_none()
+            && let Some((item, _)) = planned.clone().find(|(_, manifest)| {
+                manifest
+                    .as_ref()
+                    .is_ok_and(|saved| saved.identity.direct_http)
+            })
+        {
+            return Ok(Schedule {
+                verdict: Status::Blocked,
+                diagnostic: None,
+                elapsed: start.elapsed(),
+                rows: vec![Row {
+                    selection: item,
+                    disposition: Disposition::Blocked(MISSING_ORIGIN),
+                    elapsed: None,
+                }],
+            });
+        }
+        let rows = planned
+            .map(|(item, saved)| {
+                self.run_row(
+                    item,
+                    saved.as_ref().map_err(|error| *error),
+                    wildcard,
+                    &mut dispatch,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let verdict = rows
             .iter()
             .filter_map(|row| match &row.disposition {
@@ -140,12 +121,12 @@ impl Execution {
     fn run_row<'a, T>(
         &self,
         item: &'a Selection,
+        saved: Result<&SavedManifest, &'static str>,
         wildcard: bool,
-        parallel: bool,
         dispatch: impl FnOnce(Resolved, &str) -> Observed<T>,
     ) -> Result<Row<'a, T>, &'static str> {
         let started = Instant::now();
-        let disposition = self.run_selected(item, wildcard, parallel, dispatch)?;
+        let disposition = self.run_selected(item, saved, wildcard, dispatch)?;
         let elapsed = match &disposition {
             Disposition::NotRun | Disposition::Excluded(_) => None,
             _ => Some(started.elapsed()),
@@ -160,22 +141,29 @@ impl Execution {
     fn run_selected<T>(
         &self,
         item: &Selection,
+        saved: Result<&SavedManifest, &'static str>,
         wildcard: bool,
-        parallel: bool,
         dispatch: impl FnOnce(Resolved, &str) -> Observed<T>,
     ) -> Result<Disposition<T>, &'static str> {
         if runtime::is_cancelled() {
             return Ok(Disposition::NotRun);
         }
-        let identity = match contract::saved_identity(&self.root, &item.suite) {
-            Ok(identity) => identity,
+        let saved = match saved {
+            Ok(saved) => saved,
             Err(error) => return Ok(Disposition::Blocked(error)),
         };
-        if let Some(disposition) = self.selection_gate(identity, wildcard, parallel)? {
+        if wildcard && saved.identity.kind == Kind::InteractiveBrowser {
+            return Ok(Disposition::Excluded(Diagnostic::ExplicitSelectionRequired));
+        }
+        if let Err(error) = saved.validate(&item.suite) {
+            return Ok(Disposition::Blocked(error));
+        }
+        if let Some(disposition) = self.selection_gate(&saved.identity, wildcard)? {
             return Ok(disposition);
         }
-        let mut suite = match contract::preflight(&self.root, &item.suite, &self.bindings) {
+        let mut suite = match contract::preflight(&self.root, &item.suite, &self.bindings, saved) {
             Ok(suite) => suite,
+            Err(UNUSED_BINDING) => return Err(UNUSED_BINDING),
             Err(error) => return Ok(Disposition::Blocked(error)),
         };
         if let Some(id) = &item.scenario
@@ -193,48 +181,29 @@ impl Execution {
 
     fn selection_gate<T>(
         &self,
-        identity: contract::Identity,
+        identity: &contract::Identity,
         wildcard: bool,
-        parallel: bool,
     ) -> Result<Option<Disposition<T>>, &'static str> {
-        if identity.kind == contract::Kind::InteractiveBrowser {
-            if wildcard {
-                return Ok(Some(Disposition::Excluded(EXPLICIT_BROWSER)));
-            }
-            if parallel {
-                return Ok(Some(Disposition::Blocked(
-                    "interactive browser requires sequential mode",
-                )));
-            }
+        if identity.direct_http && self.bindings.origin.is_none() {
+            return Ok(Some(Disposition::Blocked(MISSING_ORIGIN)));
         }
         if wildcard && !identity.direct_http && !self.bindings.supplied(identity.kind) {
             let reason = match identity.kind {
-                contract::Kind::Command => "excluded: command suite requires --profile",
-                contract::Kind::Http => "excluded: HTTP suite requires --url",
-                contract::Kind::Browser => "excluded: browser suite requires --url and --fixture",
-                contract::Kind::InteractiveBrowser => unreachable!(),
+                Kind::Command => Diagnostic::ExcludedCommandProfile,
+                Kind::Http => Diagnostic::ExcludedHttpUrl,
+                Kind::Browser => Diagnostic::ExcludedBrowserBinding,
+                Kind::InteractiveBrowser => unreachable!(),
             };
             return Ok(Some(Disposition::Excluded(reason)));
         }
-        if !wildcard && self.bindings.unused(identity.kind) {
-            return Err("unused binding option for selected suite");
+        if !wildcard && self.bindings.unused(identity) {
+            return Err(UNUSED_BINDING);
         }
         Ok(None)
     }
 }
 
-const EXPLICIT_BROWSER: &str = "interactive browser requires explicit selection";
-
-// Only normal replay uses parallel workers. Its evidence has no attachment storage.
-fn merge_evidence(evidence: &mut Evidence, local: Evidence) {
-    for step in local.steps {
-        evidence.record(step);
-    }
-    evidence.omitted = evidence.omitted.saturating_add(local.omitted);
-    if evidence.first_omitted_error.is_none() {
-        evidence.first_omitted_error = local.first_omitted_error;
-    }
-}
+const MISSING_ORIGIN: &str = "direct suite requires --origin";
 
 fn retain_scenario(suite: &mut Resolved, id: &str) -> bool {
     match suite {
@@ -261,7 +230,7 @@ pub struct Observed<T> {
 }
 
 pub enum Disposition<T> {
-    Excluded(&'static str),
+    Excluded(Diagnostic),
     NotRun,
     Blocked(&'static str),
     Observed(Observed<T>),
@@ -291,23 +260,13 @@ pub fn run(request: ExecuteRequest) -> Result<Output, &'static str> {
 }
 
 pub fn run_with_terminal(request: ExecuteRequest, verbose: bool) -> Result<Output, &'static str> {
-    run_with_mode(request, verbose, RunMode::Sequential)
+    run_with_progress(request, verbose, |_, _| {})
 }
 
-pub fn run_with_mode(
-    request: ExecuteRequest,
-    verbose: bool,
-    mode: RunMode,
-) -> Result<Output, &'static str> {
-    run_with_progress(request, verbose, mode, |_, _| {})
-}
-
-/// Report each scenario result with its suite ID as soon as the adapter has it. Parallel workers
-/// may call `progress` concurrently; the final report stays in selection order.
+/// Report each scenario result as soon as the adapter has it.
 pub fn run_with_progress(
     request: ExecuteRequest,
     verbose: bool,
-    mode: RunMode,
     progress: impl Fn(&SafeLabel, &SafeScenarioResult) + Sync,
 ) -> Result<Output, &'static str> {
     let execution = Execution::open(request)?;
@@ -317,12 +276,8 @@ pub fn run_with_progress(
         execution.selector.label(),
         ReportKind::Latest { verbose },
         |run, evidence| {
-            let schedule = match mode {
-                RunMode::Sequential => {
-                    execution.execute(|suite, run_id| dispatch(suite, run_id, evidence, &progress))
-                }
-                RunMode::Parallel => execution.execute_parallel(evidence, &progress),
-            };
+            let schedule =
+                execution.execute(|suite, run_id| dispatch(suite, run_id, evidence, &progress));
             match schedule {
                 Ok(schedule) => {
                     run.verdict = schedule.verdict;
@@ -477,22 +432,23 @@ fn safe_diagnostic(error: &'static str) -> Diagnostic {
         "no eligible suites" => Diagnostic::NoEligibleSuites,
         "ambiguous scenario ID" | "ambiguous suite ID" => Diagnostic::AmbiguousSelector,
         "unknown suite or scenario ID" => Diagnostic::UnknownSelector,
-        "cannot install cancellation handler" | "cannot start suite worker" => {
-            Diagnostic::SupervisionFailed
-        }
+        "cannot install cancellation handler" => Diagnostic::SupervisionFailed,
         "missing or unsafe verification sidecar" => Diagnostic::VerificationRequired,
         _ if error.contains("verification") || error.contains("verified revision") => {
             Diagnostic::InvalidVerification
         }
-        "unused binding option for selected suite"
+        "suite manifest changed during execution" => Diagnostic::ChangedManifest,
+        UNUSED_BINDING
         | "supplied binding does not match the verified binding"
         | "unknown profile"
         | "invalid HTTP base URL"
+        | "invalid HTTP --origin"
+        | "invalid HTTP --auth-origin"
         | "invalid browser origin"
         | "invalid browser fixture ID"
         | "browser binding does not match fixture manifest"
         | "interactive browser fixture does not match manifest" => Diagnostic::BindingMismatch,
-        "interactive browser requires sequential mode" => Diagnostic::SequentialRequired,
+        _ if error.contains("requires --origin") => Diagnostic::MissingOrigin,
         _ if error.contains("requires --") => Diagnostic::MissingBinding,
         _ => Diagnostic::InvalidManifest,
     }
@@ -522,11 +478,7 @@ fn suite_row(row: Row<'_, (BindingLabel, SuiteOutcome)>) -> SuiteRow {
         Disposition::Blocked(error) => result.diagnostic = Some(safe_diagnostic(error)),
         Disposition::Excluded(reason) => {
             result.verdict = None;
-            result.diagnostic = Some(if reason == EXPLICIT_BROWSER {
-                Diagnostic::ExplicitSelectionRequired
-            } else {
-                Diagnostic::ExcludedNoBinding
-            });
+            result.diagnostic = Some(reason);
         }
         Disposition::NotRun => result.diagnostic = Some(Diagnostic::Cancelled),
     }

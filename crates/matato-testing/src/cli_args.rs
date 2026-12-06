@@ -1,77 +1,129 @@
 //! Argument parsing only. The services own selection and replay.
 
-use matato_testing::execution::RunMode;
+use matato_testing::{
+    contract::{Bindings, Selector},
+    describe,
+};
 
-pub const USAGE: &str = "Usage:
-  matato-testing describe <suite-or-scenario-id>
-  matato-testing execute <id|'*'> [--profile <id>] [--url <base-url>] [--fixture <id>] [--suite-mode sequential|parallel] [--verbose]";
+const DESCRIBE: &str = "  matato-testing describe (--all | --id ID) [--scenarios]
+  matato-testing describe --scenarios | --suites
 
-pub enum Command<'a> {
-    Help,
-    Describe(&'a str),
-    Execute(ExecuteArgs<'a>),
+  --all        Describe everything without connecting to a target.
+  --id ID      Describe a named suite or a unique scenario.
+  --scenarios  Print only scenario IDs, one per line.
+  --suites     Print only named suite IDs, one per line.";
+const EXECUTE: &str = "  matato-testing execute (--all | --id ID) [--origin ORIGIN] [--auth-origin ORIGIN] [--profile ID] [--url URL] [--fixture ID] [--verbose]
+
+  --all                Run eligible suites in order. Excludes interactive browsers.
+  --id ID              Run a named suite or a unique scenario.
+  --origin ORIGIN      App origin for direct HTTP and existing-app browser suites.
+  --auth-origin ORIGIN HTTP login origin. Defaults to the app origin.
+  --profile, --url, --fixture  Bind command, verified, or managed suites.
+  --verbose            Include step results.
+
+  Example: matato-testing execute --id web-settings --origin http://localhost:4001";
+pub const USAGE: &[&str] = &[DESCRIBE, EXECUTE];
+
+pub enum Command {
+    Help(&'static [&'static str]),
+    Describe(describe::Request),
+    Execute(ExecuteArgs),
 }
 
-pub struct ExecuteArgs<'a> {
-    pub selector: &'a str,
-    pub profile: Option<&'a str>,
-    pub url: Option<&'a str>,
-    pub fixture: Option<&'a str>,
-    pub mode: RunMode,
+pub struct ExecuteArgs {
+    pub selector: Selector,
+    pub bindings: Bindings,
     pub verbose: bool,
 }
 
-pub fn parse<'a>(args: &[&'a str]) -> Result<Command<'a>, &'static str> {
+pub fn parse(args: &[&str]) -> Result<Command, &'static str> {
     match args {
-        ["-h" | "--help"] => Ok(Command::Help),
-        ["describe", id] if !id.starts_with('-') => Ok(Command::Describe(id)),
-        ["execute", selector, flags @ ..] if !selector.starts_with('-') => {
-            execute(selector, flags).map(Command::Execute)
-        }
+        ["-h" | "--help"] => Ok(Command::Help(USAGE)),
+        ["describe"] | ["describe", "-h" | "--help"] => Ok(Command::Help(&[DESCRIBE])),
+        ["execute"] | ["execute", "-h" | "--help"] => Ok(Command::Help(&[EXECUTE])),
+        ["describe", "--suites"] => Ok(Command::Describe(describe::Request::Suites)),
+        ["describe", flags @ ..] => describe(flags).map(Command::Describe),
+        ["execute", flags @ ..] => execute(flags).map(Command::Execute),
         _ => Err("expected describe or execute"),
     }
 }
 
-fn execute<'a>(selector: &'a str, flags: &[&'a str]) -> Result<ExecuteArgs<'a>, &'static str> {
-    let mut profile = None;
-    let mut url = None;
-    let mut fixture = None;
-    let mut mode = None;
+type Flags<'a, 'b> = std::iter::Copied<std::slice::Iter<'a, &'b str>>;
+
+fn value<'a>(flags: &mut Flags<'_, 'a>) -> Result<&'a str, &'static str> {
+    flags
+        .next()
+        .filter(|value| !value.is_empty() && !value.starts_with('-'))
+        .ok_or("expected an option value")
+}
+
+fn select(
+    flag: &str,
+    flags: &mut Flags<'_, '_>,
+    slot: &mut Option<Selector>,
+) -> Result<(), &'static str> {
+    if slot.is_some() {
+        return Err("specify only one selector: --all or --id ID");
+    }
+    *slot = Some(match flag {
+        "--all" => Selector::All,
+        "--id" => Selector::id(value(flags)?)?,
+        _ => return Err("expected --all or --id ID"),
+    });
+    Ok(())
+}
+
+fn describe(flags: &[&str]) -> Result<describe::Request, &'static str> {
+    let mut selector = None;
+    let mut scenarios = false;
+    let mut flags = flags.iter().copied();
+    while let Some(flag) = flags.next() {
+        match flag {
+            "--scenarios" if !scenarios => scenarios = true,
+            "--id" | "--all" => select(flag, &mut flags, &mut selector)?,
+            _ => return Err("unexpected describe argument"),
+        }
+    }
+    if scenarios {
+        Ok(describe::Request::Scenarios(
+            selector.unwrap_or(Selector::All),
+        ))
+    } else {
+        Ok(describe::Request::Details(
+            selector.ok_or("expected --all or --id ID")?,
+        ))
+    }
+}
+
+fn execute(flags: &[&str]) -> Result<ExecuteArgs, &'static str> {
+    let mut selector = None;
+    let mut bindings = Bindings::default();
     let mut verbose = false;
     let mut flags = flags.iter().copied();
     while let Some(flag) = flags.next() {
-        if flag == "--verbose" {
-            if std::mem::replace(&mut verbose, true) {
-                return Err("--verbose can appear only once");
-            }
-            continue;
-        }
         let slot = match flag {
-            "--profile" => &mut profile,
-            "--url" => &mut url,
-            "--fixture" => &mut fixture,
-            "--suite-mode" => &mut mode,
-            _ => return Err("unexpected execute argument; quote '*' to pass a literal wildcard"),
+            "--id" | "--all" => {
+                select(flag, &mut flags, &mut selector)?;
+                continue;
+            }
+            "--verbose" if !verbose => {
+                verbose = true;
+                continue;
+            }
+            "--origin" => &mut bindings.origin,
+            "--auth-origin" => &mut bindings.auth_origin,
+            "--profile" => &mut bindings.profile,
+            "--url" => &mut bindings.url,
+            "--fixture" => &mut bindings.fixture,
+            _ => return Err("unexpected execute argument"),
         };
-        let invalid = "each execute option requires one nonempty value and can appear only once";
-        let value = flags
-            .next()
-            .filter(|value| !value.is_empty() && !value.starts_with("--"))
-            .ok_or(invalid)?;
-        if slot.replace(value).is_some() {
-            return Err(invalid);
+        if slot.replace(value(&mut flags)?.to_owned()).is_some() {
+            return Err("each binding option can appear only once");
         }
     }
     Ok(ExecuteArgs {
-        selector,
-        profile,
-        url,
-        fixture,
-        mode: match mode {
-            None | Some("sequential") => RunMode::Sequential,
-            Some("parallel") => RunMode::Parallel,
-            _ => return Err("--suite-mode must be sequential or parallel"),
-        },
+        selector: selector.ok_or("expected --all or --id ID")?,
+        bindings,
         verbose,
     })
 }

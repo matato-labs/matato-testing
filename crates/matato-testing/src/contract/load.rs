@@ -168,6 +168,8 @@ pub(crate) enum Kind {
 
 #[derive(Default)]
 pub struct Bindings {
+    pub origin: Option<String>,
+    pub auth_origin: Option<String>,
     pub profile: Option<String>,
     pub url: Option<String>,
     pub fixture: Option<String>,
@@ -183,12 +185,23 @@ impl Bindings {
         }
     }
 
-    pub(crate) fn unused(&self, kind: Kind) -> bool {
-        match kind {
-            Kind::Command => self.url.is_some() || self.fixture.is_some(),
-            Kind::Http => self.profile.is_some() || self.fixture.is_some(),
-            Kind::Browser => self.profile.is_some(),
-            Kind::InteractiveBrowser => self.profile.is_some() || self.url.is_some(),
+    pub(crate) fn unused(&self, identity: &Identity) -> bool {
+        let direct_origin = self.origin.is_some() || self.auth_origin.is_some();
+        match identity.kind {
+            Kind::Command => direct_origin || self.url.is_some() || self.fixture.is_some(),
+            Kind::Http => {
+                self.profile.is_some()
+                    || self.fixture.is_some()
+                    || if identity.direct_http {
+                        self.url.is_some()
+                    } else {
+                        direct_origin
+                    }
+            }
+            Kind::Browser => direct_origin || self.profile.is_some(),
+            Kind::InteractiveBrowser => {
+                self.auth_origin.is_some() || self.profile.is_some() || self.url.is_some()
+            }
         }
     }
 }
@@ -245,12 +258,32 @@ pub(super) fn manifest(root: &Path, id: &str) -> Result<(Vec<u8>, Layout), &'sta
     Ok((bytes, layout))
 }
 
-pub(crate) fn saved_identity(root: &Path, id: &str) -> Result<Identity, &'static str> {
-    let (bytes, _) = manifest(root, id)?;
-    let h = identity(&bytes, id)?;
+pub(crate) struct SavedManifest {
+    bytes: Vec<u8>,
+    layout: Layout,
+    pub identity: Identity,
+}
+
+impl SavedManifest {
+    pub(crate) fn read(root: &Path, id: &str) -> Result<Self, &'static str> {
+        let (bytes, layout) = manifest(root, id)?;
+        let identity = identity(&bytes, id)?;
+        Ok(Self {
+            bytes,
+            layout,
+            identity,
+        })
+    }
+
+    pub(crate) fn validate(&self, id: &str) -> Result<(), &'static str> {
+        validate_recipe(&self.bytes, &self.identity, id)
+    }
+}
+
+fn validate_recipe(bytes: &[u8], h: &Identity, id: &str) -> Result<(), &'static str> {
     match h.kind {
         Kind::Command => {
-            let suite: Suite = recipe(&bytes, Kind::Command, id)?;
+            let suite: Suite = recipe(bytes, Kind::Command, id)?;
             if suite.scenarios.is_empty() {
                 return Err("command suite must contain scenarios");
             }
@@ -265,17 +298,17 @@ pub(crate) fn saved_identity(root: &Path, id: &str) -> Result<Identity, &'static
             }
         }
         Kind::Http => {
-            load_http(&bytes, &h, id)?;
+            load_http(bytes, h, id)?;
         }
         Kind::InteractiveBrowser => {
-            super::interactive::Suite::parse(&bytes, id)?;
+            super::interactive::Manifest::parse(bytes, id)?;
         }
         Kind::Browser => {
-            super::browser::BrowserSuite::parse(&bytes, id)
+            super::browser::BrowserSuite::parse(bytes, id)
                 .map_err(|_| "invalid browser manifest")?;
         }
     }
-    Ok(h)
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -438,34 +471,26 @@ pub(crate) fn preflight(
     root: &Path,
     id: &str,
     bindings: &Bindings,
+    saved: &SavedManifest,
 ) -> Result<Resolved, &'static str> {
-    validate_id(id).map_err(|_| "invalid suite ID")?;
-    let (bytes, layout) = manifest(root, id)?;
-    let h = identity(&bytes, id)?;
+    let (current, layout) = manifest(root, id)?;
+    if saved.bytes != current || saved.layout != layout {
+        return Err("suite manifest changed during execution");
+    }
+    let bytes = saved.bytes.as_slice();
+    let h = &saved.identity;
     if h.direct_http {
         if !matches!(fs::symlink_metadata(root.join(layout.directory(id)).join(RECEIPT)),
             Err(e) if e.kind() == io::ErrorKind::NotFound)
         {
             return Err("direct HTTP suites do not use a sidecar");
         }
-        let suite = load_http(&bytes, &h, id)?;
-        return super::http::resolve_direct(suite, bindings.url.as_deref());
+        let suite = load_http(bytes, h, id)?;
+        return super::http::resolve_direct(suite, bindings);
     }
     if h.kind == Kind::InteractiveBrowser {
-        let suite = super::interactive::Suite::parse(&bytes, id)?;
-        match (&suite.target, bindings.fixture.as_deref()) {
-            (super::interactive::Target::Managed(_), None) => {
-                return Err("interactive browser suite requires --fixture");
-            }
-            (super::interactive::Target::Managed(expected), Some(actual)) if expected != actual => {
-                return Err("interactive browser fixture does not match manifest");
-            }
-            (super::interactive::Target::Existing(_), Some(_)) => {
-                return Err("unused binding option for selected suite");
-            }
-            _ => (),
-        }
-        return Ok(Resolved::InteractiveBrowser(suite));
+        let manifest = super::interactive::Manifest::parse(bytes, id)?;
+        return manifest.bind(bindings).map(Resolved::InteractiveBrowser);
     }
     let mut binding = match h.kind {
         Kind::InteractiveBrowser => unreachable!(),
@@ -492,8 +517,8 @@ pub(crate) fn preflight(
         return Err("supplied binding does not match the verified binding");
     }
     let inputs = Inputs::saved(root);
-    let (resolved, required) = materialize(&inputs, id, &bytes, &h, &binding)?;
-    verify_receipt(&inputs, id, &approval, &policy, (&bytes, required))?;
+    let (resolved, required) = materialize(&inputs, id, bytes, h, &binding)?;
+    verify_receipt(&inputs, id, &approval, &policy, (bytes, required))?;
     Ok(resolved)
 }
 

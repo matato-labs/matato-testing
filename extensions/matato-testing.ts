@@ -1,6 +1,11 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-const usage = "Usage: /matato-testing plan <request>, describe <id>, or execute <id|*> [CLI options]";
+const usage = [
+  "Usage: /matato-testing plan <request>",
+  "/matato-testing describe (--all | --id ID) [--scenarios]",
+  "/matato-testing describe --scenarios | --suites",
+  "/matato-testing execute (--all | --id ID) [--origin ORIGIN] [--auth-origin ORIGIN] [--profile ID] [--url URL] [--fixture ID] [--verbose]",
+].join("\n");
 
 // Only literal arguments. Quote a whole value to include spaces; never evaluate a shell.
 function literalArgs(input: string): string[] | undefined {
@@ -44,7 +49,7 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       const argv = literalArgs(input);
-      if (!argv?.length) {
+      if (!argv) {
         show(usage);
         return;
       }

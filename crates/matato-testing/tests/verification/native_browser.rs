@@ -92,6 +92,7 @@ fn browser_staged_and_saved_replay_use_operator_scope_and_application_state_evid
     let execute = || {
         project.cli(&[
             "execute",
+            "--id",
             "widget-check",
             "--url",
             &project.url,

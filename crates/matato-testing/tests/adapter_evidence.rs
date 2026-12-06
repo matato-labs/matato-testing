@@ -222,27 +222,23 @@ fn read_fixture_request(socket: &mut std::net::TcpStream, expected: &str) {
 
 #[test]
 fn direct_http_library_replays_the_selected_bearer_scenario_with_a_json_capture() {
-    let (target, server) = http_fixture(&[
+    let (mut target, server) = http_fixture(&[
         (
-            "POST /fixture-base/login HTTP/1.1",
+            "POST /login HTTP/1.1",
             "200 OK",
             r#"{"token":"operator-token"}"#,
         ),
         (
-            "POST /fixture-base/cleanup-login HTTP/1.1",
+            "POST /cleanup-login HTTP/1.1",
             "200 OK",
             r#"{"token":"cleanup-token"}"#,
         ),
-        (
-            "GET /fixture-base/cart HTTP/1.1",
-            "200 OK",
-            r#"{"cart":{"id":7}}"#,
-        ),
-        ("POST /fixture-base/checkout HTTP/1.1", "201 Created", ""),
-        ("DELETE /fixture-base/cart HTTP/1.1", "204 No Content", ""),
+        ("GET /cart HTTP/1.1", "200 OK", r#"{"cart":{"id":7}}"#),
+        ("POST /checkout HTTP/1.1", "201 Created", ""),
+        ("DELETE /cart HTTP/1.1", "204 No Content", ""),
     ]);
     let mut manifest = json!({
-        "kind":"http", "id":"checkout", "base_url":target.as_str(),
+        "kind":"http", "id":"checkout",
         "authentication":[
             {"primitive":"user","primitive_id":"operator","source":{"type":"endpoint",
                 "request":{"method":"POST","path":"/login","status":200},"token_pointer":"/token"}},
@@ -267,6 +263,10 @@ fn direct_http_library_replays_the_selected_bearer_scenario_with_a_json_capture(
     let root = tempfile::tempdir().unwrap();
     let mut evidence = Evidence::open(root.path(), ID).unwrap();
     let suite = serde_json::from_value(manifest.clone()).unwrap();
+    // Verified recipes may use a base path. Direct targets must be origins.
+    let invalid = http_replay::run_with_evidence(&suite, &target, Some("purchase"), &mut evidence);
+    assert_eq!(invalid.diagnostic, Some(Diagnostic::BindingMismatch));
+    target.set_path("/");
     let outcome = http_replay::run_with_evidence(&suite, &target, Some("purchase"), &mut evidence);
     assert_eq!(outcome.scenarios.len(), 1);
     assert_eq!(outcome.scenarios[0].status, StepStatus::Pass);

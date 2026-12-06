@@ -93,7 +93,7 @@ mod execute_reports {
     fn summary(id: &str, verdict: Status) -> RunSummary {
         RunSummary {
             run_id: SafeLabel::id(id),
-            selector: SafeLabel::selector("*"),
+            selector: SafeLabel::selector("--all"),
             verdict,
             elapsed: Duration::from_millis(17),
             start_revision: None,

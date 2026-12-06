@@ -2,18 +2,16 @@ use super::*;
 
 #[test]
 fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_event() {
-    use tungstenite::{Message, accept_hdr, handshake::server::Request};
-
     let http = TcpListener::bind("127.0.0.1:0").unwrap();
-    let events = TcpListener::bind("127.0.0.1:0").unwrap();
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
     http.set_nonblocking(true).unwrap();
-    events.set_nonblocking(true).unwrap();
+    other.set_nonblocking(true).unwrap();
     let project = Project::new(&http);
     fs::remove_file(project.path("fixture.json")).unwrap();
-    let suite = json!({"kind":"http","id":"widget-check","base_url":project.url,
+    let suite = json!({"kind":"http","id":"widget-check",
     "scenarios":[{"id":"publish-and-consume","description":"Receive the event for the published widget.\nCheck the job ID.\u{001b}[31m","steps":[
         {"id":"open","connection":"events","websocket":{"action":"connect",
-            "url":format!("ws://{}/events",events.local_addr().unwrap()),
+            "path":"/events",
             "headers":[["Authorization","Bearer fixture-only-secret"]]}},
         {"id":"subscribe","connection":"events","websocket":{"action":"send",
             "message":{"json":{"subscribe":"widgets"}}}},
@@ -25,70 +23,89 @@ fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_even
         {"id":"acknowledge","method":"POST","path":"/ack","status":204,
             "body":{"result":null},"body_captures":{"/result":"result"}},
         {"id":"close","connection":"events","websocket":{"action":"close"}}
-    ]}]});
+    ],"cleanup":{"id":"delete","method":"DELETE","path":"/jobs/{job}","status":204}}]});
     fs::create_dir_all(project.path(SUITE)).unwrap();
     fs::write(
         project.path(&format!("{SUITE}/suite.json")),
         suite.to_string(),
     )
     .unwrap();
-    describe_before_replay(&project, &http, &events);
-    let server = thread::spawn(move || {
-        #[expect(
-            clippy::result_large_err,
-            reason = "tungstenite fixes the callback signature"
-        )]
-        let mut socket = accept_hdr(
-            accept(&events, "WebSocket handshake"),
-            |request: &Request, response| {
-                assert_eq!(request.uri().path(), "/events");
-                assert_eq!(
-                    request.headers()["authorization"],
-                    "Bearer fixture-only-secret"
-                );
-                Ok(response)
-            },
-        )
-        .unwrap();
-        let subscription: Value =
-            serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
-        assert_eq!(subscription, json!({"subscribe":"widgets"}));
-        json_exchange(
-            &http,
-            "POST /publish",
-            json!({"widget":"example"}),
-            202,
-            r#"{"id":42}"#,
-        );
-        for event in [
-            json!({"type":"completed","id":7,"result":"wrong-event"}),
-            json!({"type":"completed","id":42,"result":"fixture-event-content"}),
-        ] {
-            socket.send(Message::text(event.to_string())).unwrap();
-        }
-        json_exchange(
-            &http,
-            "POST /ack",
-            json!({"result":"fixture-event-content"}),
-            204,
-            "",
-        );
-        assert!(socket.read().unwrap().is_close());
-    });
-    let output = project.cli(&["execute", "widget-check", "--verbose"]);
-    let terminal = std::str::from_utf8(&output.stdout).unwrap();
-    assert!(!terminal.contains("published widget") && !terminal.contains("Match the result"));
-    let (_, report) = read_report(output, 0);
-    assert!(!report.contains("published widget") && !report.contains("Match the result"));
-    assert!(report.contains("Scenario publish-and-consume: pass"));
-    assert!(report.contains("websocket: Receive"));
-    assert!(!report.contains("fixture-only-secret"));
-    assert!(!report.contains("fixture-event-content"));
-    server.join().unwrap();
+    describe_before_replay(&project, &http);
+    for listener in [http, other] {
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || serve_events(listener));
+        let output = project.cli(&[
+            "execute",
+            "--id",
+            "widget-check",
+            "--origin",
+            &origin,
+            "--verbose",
+        ]);
+        let terminal = std::str::from_utf8(&output.stdout).unwrap();
+        assert!(!terminal.contains("published widget") && !terminal.contains("Match the result"));
+        let (_, report) = read_report(output, 0);
+        assert!(report.contains("Scenario publish-and-consume: pass"));
+        assert!(report.contains("websocket: Receive"));
+        assert!(!report.contains("fixture-only-secret"));
+        assert!(!report.contains("fixture-event-content"));
+        server.join().unwrap();
+    }
 }
 
-fn describe_before_replay(project: &Project, http: &TcpListener, events: &TcpListener) {
-    let review = project.cli(&["describe", "publish-and-consume"]);
+fn serve_events(http: TcpListener) {
+    use tungstenite::{Message, accept_hdr, handshake::server::Request};
+
+    #[expect(
+        clippy::result_large_err,
+        reason = "tungstenite fixes the callback signature"
+    )]
+    let mut socket = accept_hdr(
+        accept(&http, "WebSocket handshake"),
+        |request: &Request, response| {
+            assert_eq!(request.uri().path(), "/events");
+            assert_eq!(
+                request.headers()["authorization"],
+                "Bearer fixture-only-secret"
+            );
+            Ok(response)
+        },
+    )
+    .unwrap();
+    let subscription: Value =
+        serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(subscription, json!({"subscribe":"widgets"}));
+    json_exchange(
+        &http,
+        "POST /publish",
+        json!({"widget":"example"}),
+        202,
+        r#"{"id":42}"#,
+    );
+    for event in [
+        json!({"type":"completed","id":7,"result":"wrong-event"}),
+        json!({"type":"completed","id":42,"result":"fixture-event-content"}),
+    ] {
+        socket.send(Message::text(event.to_string())).unwrap();
+    }
+    json_exchange(
+        &http,
+        "POST /ack",
+        json!({"result":"fixture-event-content"}),
+        204,
+        "",
+    );
+    assert!(socket.read().unwrap().is_close());
+    let mut stream = accept_request(&http, "DELETE /jobs/42");
+    write!(
+        stream,
+        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+}
+
+fn describe_before_replay(project: &Project, http: &TcpListener) {
+    let review = project.cli(&["describe", "--id", "publish-and-consume"]);
     assert!(review.status.success(), "{review:?}");
     let text = String::from_utf8(review.stdout).unwrap();
     assert!(text.contains("Suite: widget-check"));
@@ -100,7 +117,6 @@ fn describe_before_replay(project: &Project, http: &TcpListener, events: &TcpLis
     assert!(!text.contains('\u{001b}') && !text.contains("fixture-only-secret"));
     assert!(!project.path(".matato-testing/results").exists());
     unreachable_before_replay(http.try_clone().unwrap());
-    unreachable_before_replay(events.try_clone().unwrap());
 }
 
 fn json_exchange(
@@ -126,10 +142,10 @@ fn websocket_wait_fails_at_the_deadline_and_drops_the_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let project = Project::new(&listener);
-    let suite = json!({"kind":"http","id":"widget-check","base_url":project.url,
+    let suite = json!({"kind":"http","id":"widget-check",
     "scenarios":[{"id":"stream","steps":[
         {"id":"open","connection":"events","websocket":{"action":"connect",
-            "url":format!("ws://{}/events",listener.local_addr().unwrap())}},
+            "path":"/events"}},
         {"id":"wait","connection":"events","timeout_ms":400,
             "websocket":{"action":"receive","text":"expected"}},
         {"id":"next","method":"POST","path":"/next","status":204}
@@ -153,7 +169,17 @@ fn websocket_wait_fails_at_the_deadline_and_drops_the_connection() {
             ))
         ));
     });
-    let (_, report) = read_report(project.cli(&["execute", "widget-check", "--verbose"]), 1);
+    let (_, report) = read_report(
+        project.cli(&[
+            "execute",
+            "--id",
+            "widget-check",
+            "--origin",
+            &project.url,
+            "--verbose",
+        ]),
+        1,
+    );
     assert!(report.contains("Scenario stream: fail"));
     assert!(report.contains("Step widget-check/stream/next (replay): not_run"));
     server.join().unwrap();

@@ -35,13 +35,19 @@ pub fn run_with_evidence(
     evidence: &mut Evidence,
 ) -> SuiteOutcome {
     // Unlike the CLI adapter, library callers can pass a suite directly from serde.
-    if suite.has_authentication_config()
-        && http::validate_suite(suite, &suite.id, !suite.is_direct()).is_err()
+    let diagnostic = if http::validate_suite(suite, &suite.id, !suite.is_direct()).is_err() {
+        Some(Diagnostic::InvalidManifest)
+    } else if suite.is_direct() && crate::contract::browser::parse_origin(target.as_str()).is_none()
     {
+        Some(Diagnostic::BindingMismatch)
+    } else {
+        None
+    };
+    if let Some(diagnostic) = diagnostic {
         return blocked_setup(
             &suite.id,
             &selected_scenarios(suite, scenario_id),
-            Diagnostic::InvalidManifest,
+            diagnostic,
             evidence,
             &|_| {},
         );
@@ -319,7 +325,7 @@ fn replay_step<'a>(
     }
     let step = match step {
         ScenarioStep::Http(step) => step,
-        ScenarioStep::Socket(step) => return sockets.run(step, captured),
+        ScenarioStep::Socket(step) => return sockets.run(step, auth.target, captured),
     };
     let mut observation = Observation::default();
     let result = execute(step, auth, captured, &mut observation);
@@ -421,13 +427,7 @@ fn step_evidence(
 }
 
 fn endpoint(step: &Step, target: &Url, captured: &Captures) -> Option<Url> {
-    resolve_endpoint(
-        target,
-        &step.path,
-        step.url.as_deref(),
-        &step.query,
-        captured,
-    )
+    resolve_endpoint(target, &step.path, &step.query, captured)
 }
 
 fn safe_headers(headers: &HeaderMap) -> SafeHeaders {

@@ -3,7 +3,7 @@ mod cli_args;
 use cli_args::{Command, ExecuteArgs};
 use matato_testing::{
     describe,
-    execution::{self, Bindings, ExecuteRequest, Selector},
+    execution::{self, ExecuteRequest},
     report,
 };
 use std::{
@@ -24,44 +24,38 @@ fn main() -> ExitCode {
         .and_then(|args| cli_args::parse(&args))
         .and_then(dispatch);
     ExitCode::from(result.unwrap_or_else(|diagnostic| {
-        eprintln!("{diagnostic}\n{}", cli_args::USAGE);
+        eprintln!("{diagnostic}\nUsage:\n{}", cli_args::USAGE.join("\n"));
         3
     }))
 }
 
-fn dispatch(command: Command<'_>) -> Result<u8, &'static str> {
+fn dispatch(command: Command) -> Result<u8, &'static str> {
     match command {
-        Command::Help => {
-            println!("{}", cli_args::USAGE);
+        Command::Help(usage) => {
+            println!("Usage:\n{}", usage.join("\n"));
             Ok(0)
         }
-        Command::Describe(id) => {
-            print!("{}", describe::run(Path::new("."), id)?);
+        Command::Describe(request) => {
+            print!("{}", describe::run(Path::new("."), request)?);
             Ok(0)
         }
         Command::Execute(args) => execute(args),
     }
 }
 
-fn execute(args: ExecuteArgs<'_>) -> Result<u8, &'static str> {
+fn execute(args: ExecuteArgs) -> Result<u8, &'static str> {
     let request = ExecuteRequest {
         root: ".".into(),
-        selector: Selector::parse(args.selector)?,
-        bindings: Bindings {
-            profile: args.profile.map(str::to_owned),
-            url: args.url.map(str::to_owned),
-            fixture: args.fixture.map(str::to_owned),
-        },
+        selector: args.selector,
+        bindings: args.bindings,
     };
     let first = AtomicBool::new(true);
-    let output =
-        execution::run_with_progress(request, args.verbose, args.mode, |suite, scenario| {
-            let mut stderr = io::stderr().lock();
-            let row =
-                report::terminal_progress(suite, scenario, first.swap(false, Ordering::Relaxed));
-            let _ = stderr.write_all(row.as_bytes());
-            let _ = stderr.flush();
-        })?;
+    let output = execution::run_with_progress(request, args.verbose, |suite, scenario| {
+        let mut stderr = io::stderr().lock();
+        let row = report::terminal_progress(suite, scenario, first.swap(false, Ordering::Relaxed));
+        let _ = stderr.write_all(row.as_bytes());
+        let _ = stderr.flush();
+    })?;
     if !first.load(Ordering::Relaxed) {
         let _ = writeln!(io::stderr());
     }

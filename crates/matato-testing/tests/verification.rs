@@ -20,6 +20,8 @@ const DRAFTS: &str = ".matato-testing/drafts";
 mod auth;
 #[path = "verification/command.rs"]
 mod command;
+#[path = "verification/direct_http.rs"]
+mod direct_http;
 #[cfg(feature = "browser")]
 #[path = "verification/native_browser.rs"]
 mod native_browser;
@@ -216,7 +218,8 @@ fn publishes_exact_full_pass_and_replays_without_policy() {
     let draft = project.draft();
     let id = project.stage(&draft);
     assert!(!project.path(SUITE).exists());
-    let execute = |url: &str| project.cli(&["execute", "widget-check", "--url", url, "--verbose"]);
+    let execute =
+        |url: &str| project.cli(&["execute", "--id", "widget-check", "--url", url, "--verbose"]);
     read_report(execute(&project.url), 3);
     let second = project.stage(&draft);
     let server = fixture(listener, [HEALTH, CREATE, DELETE].repeat(3), |_| {});
@@ -258,6 +261,32 @@ fn publishes_exact_full_pass_and_replays_without_policy() {
     assert_ne!(collision, path);
     assert_eq!(fs::read(&sidecar_path).unwrap(), verification);
     fs::remove_file(project.path("fixture.json")).unwrap();
+
+    let (path, report) = read_report(project.cli(&["execute", "--all"]), 2);
+    let exclusion = "excluded: HTTP suite requires --url";
+    assert!(report.contains(exclusion), "{report}");
+    let latest: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(latest["suites"][0]["status"], "excluded");
+    assert_eq!(latest["suites"][0]["diagnostic"], exclusion);
+
+    // widget-check sorts first and has its verified binding. It must not run.
+    save_scenario(
+        &project,
+        &json!({"kind":"http","id":"z-direct","scenarios":[{
+            "id":"z-direct","steps":[{"id":"read","method":"GET","path":"/","status":200}]
+        }]}),
+    );
+    let before = project.cli(&["execute", "--all", "--url", &project.url]);
+    assert!(
+        before.stderr.is_empty(),
+        "unexpected replay progress: {before:?}"
+    );
+    let (_, report) = read_report(before, 2);
+    assert!(
+        report.contains("z-direct: direct suite requires --origin"),
+        "{report}"
+    );
+
     let (_, report) = read_report(execute(&project.url), 0);
     assert!(report.contains("Scenario widget: pass"));
     assert!(!server.join().unwrap(), "fixture still has an owned widget");
@@ -312,7 +341,7 @@ fn versioned_and_untyped_manifests_do_not_reach_replay_or_stage() {
         ),
     ] {
         fs::write(&path, manifest).unwrap();
-        let mut args = vec!["execute", "widget-check"];
+        let mut args = vec!["execute", "--id", "widget-check"];
         args.extend(binding);
         let (_, report) = read_report(project.cli(&args), 2);
         assert!(
@@ -338,11 +367,11 @@ fn versioned_and_untyped_manifests_do_not_reach_replay_or_stage() {
     .unwrap();
     for legacy in [old, nested] {
         fs::write(&path, legacy).unwrap();
-        let output = project.cli(&["describe", "widget-check"]);
+        let output = project.cli(&["describe", "--id", "widget-check"]);
         assert_eq!(output.status.code(), Some(3), "{output:?}");
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(error.contains("malformed suite manifest"), "{error}");
-        let output = project.cli(&["describe", "health"]);
+        let output = project.cli(&["describe", "--id", "health"]);
         assert!(output.status.success(), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stdout).contains("Suite: current"));
     }
@@ -356,177 +385,6 @@ fn save_scenario(project: &Project, suite: &Value) -> PathBuf {
     let manifest = dir.join("suite.json");
     fs::write(&manifest, suite.to_string()).unwrap();
     manifest
-}
-
-#[test]
-fn parallel_suites_overlap_and_check_every_http_iteration() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let other = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    other.set_nonblocking(true).unwrap();
-    let project = Project::new(&listener);
-    save_scenario(
-        &project,
-        &json!({
-            "kind":"http","id":"a-repeat","base_url":project.url,
-            "authentication":[{"primitive":"user","primitive_id":"operator","source":{"type":"env","var":"MATATO_TEST_LEFT"}}],
-            "scenarios":[{"id":"a-repeat","steps":[
-                {"id":"read","method":"GET","path":"/jobs","status":200,"repeat":{"count":3,"mode":"parallel"},
-                    "auth":{"method":"bearer","primitive":"user","primitive_id":"operator"},
-                    "expect_body":{"jobs":[{"state":"done","updated_at":"{{string}}"}]}},
-                {"id":"after","method":"GET","path":"/after","status":200}
-            ]}]
-        }),
-    );
-    save_scenario(
-        &project,
-        &json!({
-            "kind":"http","id":"b-ready","base_url":format!("http://{}", other.local_addr().unwrap()),
-            "authentication":[{"primitive":"user","primitive_id":"operator","source":{"type":"env","var":"MATATO_TEST_RIGHT"}}],
-            "scenarios":[{"id":"b-ready","steps":[{"id":"ready","method":"GET","path":"/ready","status":204,
-                "auth":{"method":"bearer","primitive":"user","primitive_id":"operator"}}]}]
-        }),
-    );
-    let server = thread::spawn(move || {
-        let streams: Vec<_> = (0..3)
-            .map(|_| {
-                let mut stream = accept(&listener, "GET /jobs");
-                let (headers, _) = read_request(&mut stream, "GET /jobs");
-                assert_eq!(headers["authorization"], "Bearer left-token");
-                stream
-            })
-            .collect();
-        let mut ready = accept(&other, "GET /ready");
-        let (headers, _) = read_request(&mut ready, "GET /ready");
-        assert_eq!(headers["authorization"], "Bearer right-token");
-        ready
-            .write_all(b"HTTP/1.1 204 Fixture\r\nConnection: close\r\n\r\n")
-            .unwrap();
-        for (mut stream, body) in streams.into_iter().zip([
-            r#"{"jobs":[{"state":"done","updated_at":"t1"}]}"#,
-            r#"{"jobs":[{"state":"done","updated_at":42}]}"#,
-            r#"{"jobs":[{"state":"done","updated_at":"t2"}]}"#,
-        ]) {
-            write!(
-                stream,
-                "HTTP/1.1 200 Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-        }
-        listener
-    });
-    let (path, report) = read_report(
-        project
-            .cli_command(&["execute", "*", "--suite-mode", "parallel", "--verbose"])
-            .env("MATATO_TEST_LEFT", "left-token")
-            .env("MATATO_TEST_RIGHT", "right-token")
-            .output()
-            .unwrap(),
-        1,
-    );
-    let latest: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    assert_eq!(latest["suites"][0]["id"], "a-repeat");
-    assert_eq!(latest["suites"][0]["scenarios"][0]["failing_step"], "read");
-    assert_eq!(latest["suites"][1]["scenarios"][0]["status"], "pass");
-    assert_eq!(
-        report
-            .matches("Step a-repeat/a-repeat/read [iteration ")
-            .count(),
-        3
-    );
-    assert_eq!(report.matches("(replay): fail").count(), 1);
-    assert!(report.contains("Step a-repeat/a-repeat/after (replay): not_run"));
-    unreachable_before_replay(server.join().unwrap());
-}
-
-#[test]
-fn sequential_suites_and_iterations_wait_for_each_response() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let project = Project::new(&listener);
-    for (id, step) in [
-        (
-            "a-check",
-            json!({"id":"read","method":"GET","path":"/check","status":200,"expect_body":null,
-            "repeat":{"count":2}}),
-        ),
-        (
-            "b-finish",
-            json!({"id":"finish","method":"GET","path":"/finish","status":204}),
-        ),
-    ] {
-        save_scenario(
-            &project,
-            &json!({"kind":"http","id":id,"base_url":project.url,
-            "scenarios":[{"id":id,"steps":[step]}]}),
-        );
-    }
-    let probe = listener.try_clone().unwrap();
-    let server = fixture(
-        listener,
-        vec![
-            Exchange("GET /check", 200, "null"),
-            Exchange("GET /check", 200, "null"),
-            Exchange("GET /finish", 204, ""),
-        ],
-        move |index| {
-            if index == 0 {
-                thread::sleep(Duration::from_millis(100));
-                assert_eq!(probe.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
-            }
-        },
-    );
-    let (_, report) = read_report(
-        project.cli(&["execute", "*", "--suite-mode", "sequential", "--verbose"]),
-        0,
-    );
-    assert!(report.contains("Step a-check/a-check/read [iteration 2] (replay): pass"));
-    server.join().unwrap();
-}
-
-#[test]
-fn invalid_scenario_layout_or_repeat_does_not_send_requests() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let project = Project::new(&listener);
-    let mut suite = json!({"kind":"http","id":"work","base_url":project.url,
-        "scenarios":[{"id":"wrong","steps":[{"id":"read","method":"GET","path":"/work","status":200}]}]});
-    let path = save_scenario(&project, &suite);
-    let (_, report) = read_report(project.cli(&["execute", "work"]), 2);
-    assert!(report.contains("invalid or unsupported suite manifest"));
-    suite["scenarios"][0]["id"] = json!("work");
-    suite["scenarios"][0]["steps"][0]["repeat"] = json!({"count":101,"mode":"parallel"});
-    save_scenario(&project, &suite);
-    read_report(project.cli(&["execute", "work"]), 2);
-    unreachable_before_replay(listener);
-    assert_eq!(fs::read_to_string(path).unwrap(), suite.to_string());
-}
-
-#[test]
-fn an_unmet_poll_fails_at_the_deadline_without_running_later_steps() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let project = Project::new(&listener);
-    let suite = json!({"kind":"http","id":"widget-check","base_url":project.url,
-    "scenarios":[{"id":"work","steps":[
-        {"id":"wait","method":"GET","path":"/jobs/current","status":200,"text":"done",
-            "poll":{"timeout_ms":400,"interval_ms":400}},
-        {"id":"next","method":"POST","path":"/next","status":204}
-    ]}]});
-    fs::create_dir_all(project.path(SUITE)).unwrap();
-    fs::write(
-        project.path(&format!("{SUITE}/suite.json")),
-        suite.to_string(),
-    )
-    .unwrap();
-    let server = fixture(
-        listener.try_clone().unwrap(),
-        vec![Exchange("GET /jobs/current", 200, "pending")],
-        |_| {},
-    );
-    let (_, report) = read_report(project.cli(&["execute", "widget-check", "--verbose"]), 1);
-    assert!(report.contains("Scenario work: fail"));
-    assert!(report.contains("Step widget-check/work/next (replay): not_run"));
-    server.join().unwrap();
-    unreachable_before_replay(listener);
 }
 
 #[test]
@@ -574,7 +432,7 @@ fn blocks_out_of_scope_or_unowned_writes_before_any_fixture_io() {
     let mut socket = draft.clone();
     change_manifest(&mut socket, |m| {
         m["recipe"]["scenarios"][0]["steps"][0] = json!({"id":"connect","connection":"events",
-            "websocket":{"action":"connect","url":format!("ws://{}/events",listener.local_addr().unwrap())}});
+            "websocket":{"action":"connect","path":"/events"}});
     });
     assert!(project.try_stage(&socket).is_err());
     let mut executable = draft;

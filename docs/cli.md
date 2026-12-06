@@ -11,7 +11,7 @@ Save declarative HTTP, WebSocket, or interactive browser scenarios in `suite.jso
 ## Write an HTTP suite
 
 1. Use `/matato-testing plan <request>` in Pi, or write [one HTTP config per scenario](http-suites.md) at `.matato-testing/scenarios/<scenario-id>/suite.json`.
-2. Run `matato-testing execute <scenario-id>` from the project root. No verification receipt or fixture policy is required. Only run trusted configs: requests can change the target.
+2. Run `matato-testing execute --id <scenario-id> --origin <app-origin>` from the project root. No verification receipt or fixture policy is required. Only run trusted configs: requests can change the target.
 
 ## Library-only verification
 
@@ -85,40 +85,44 @@ Pin the target, profile, lifecycle and replay entrypoints, and all helper files.
 
 ## Describe
 
-Review one scenario or all scenarios in a suite:
+Use `describe` without options to print usage. In Pi, use `/matato-testing describe` with the same options. Neither help nor inventory contacts a target, resolves credentials, or replaces a report.
 
-```sh
-matato-testing describe publish-and-poll
-```
+| Command | Output |
+| --- | --- |
+| `describe --all` | Full descriptions of all saved entries, even those excluded from bulk execution. |
+| `describe --id ID` | Full description of one suite or scenario, including ordered step descriptions. |
+| `describe --suites` | Named suite IDs from `.matato-testing/suites/` only. |
+| `describe --scenarios` or `describe --all --scenarios` | Scenario IDs from both `suites/` and `scenarios/`. |
+| `describe --id ID --scenarios` | Scenario IDs in the selected entry. |
 
-In Pi, use `/matato-testing describe <id>`. The command reads only the saved manifest. It requires no target binding and creates no report. It shows the scenario description and an ordered table of step descriptions. Execution and reports omit these descriptions.
+ID lists print one ID per line, in catalog ID order and then scenario declaration order. `--id` first matches a catalog directory ID. Otherwise it must match a unique scenario across the catalog. Scenario lists retain duplicate IDs. Without an exact directory match, an ambiguous scenario ID is an error.
 
 ## Execute
 
-Use a saved suite ID or unique scenario ID. A suite ID takes precedence. Verified suites require intact contents and the exact saved binding. Saved replay does not need the policy file or historical report.
+Bare `execute` prints usage and succeeds without reading suites, starting targets, or writing a report. To run tests, choose either `--id ID` (the same selection as `describe`) or `--all`, not both. In Pi, use `/matato-testing execute` with the same options; replay does not call an agent.
 
 | Suite | Required options |
 | --- | --- |
-| [Direct HTTP/WebSocket](http-suites.md) | Uses `base_url` from the config. `--url` overrides it. |
+| [Direct HTTP/WebSocket](http-suites.md) | `--origin <app-origin>`. Optional `--auth-origin <login-origin>` for endpoint login only. |
 | Verified HTTP | `--url <base-url>` |
 | Verified read-only browser | `--url <origin> --fixture <id>` |
-| [Existing browser instance](interactive-browser.md#use-an-existing-instance) | Uses the saved `origin`. No binding options or fixture policy. Explicit suite or scenario selection only. |
+| [Existing browser instance](interactive-browser.md#use-an-existing-instance) | `--id ID --origin <app-origin>`. No fixture policy. |
 | [Managed interactive browser](interactive-browser.md#use-a-managed-fixture) | `--fixture <id>` and an operator fixture policy. Explicit suite or scenario selection only. |
 | [Command](v1-contract.md) | `--profile <id>` |
 
 ```sh
-matato-testing execute health-check --url http://127.0.0.1:18765
-matato-testing execute '*' --suite-mode sequential
-matato-testing execute '*' --suite-mode parallel
+matato-testing execute --id publish-and-poll --origin http://127.0.0.1:18765
+matato-testing execute --all --origin https://api.example.test --auth-origin https://login.example.test
+matato-testing execute --id health-check --url http://127.0.0.1:18765
 ```
 
-In Pi use `/matato-testing execute <id>` or `/matato-testing execute *` with the same options. Replay does not call an agent, edit assertions, or retry. Quote `'*'` in a shell. Wildcard discovers both `.matato-testing/scenarios/` and `.matato-testing/suites/`. It includes direct HTTP suites, skips verified suites that lack binding options, and excludes interactive browser suites. Invalid suites or no eligible suites block.
+An origin contains a scheme, host, and optional port, not an API prefix. Put the prefix in request paths. `--origin` does not replace a fixture target, command profile, or verified binding. Verified suites require intact contents and the exact saved binding, but not the verification policy file or historical report.
 
-`--suite-mode sequential` is the default and runs suites in ID order. Use `--suite-mode parallel` to run up to eight suites at a time in ID-ordered batches. The report stays in ID order. Use parallel mode only when the suites can run concurrently without changing each other's state. This option does not change the order of steps inside each suite. Set [`repeat.mode`](http-suites.md#response-templates-and-repetition) to control requests within a repeated step.
+`--all` discovers both catalog directories. It excludes interactive browser suites even with an origin, and skips verified suites without their required bindings. If any selected direct HTTP suite lacks an origin, the CLI names an affected suite and stops before starting **any** suite. If no suite is eligible, it reports the exclusion instead. Replay runs one suite at a time in catalog ID order. Scenarios and steps run in declaration order. [`repeat.mode`](http-suites.md#response-templates-and-repetition) controls only requests within one HTTP step.
 
 ### Reports
 
-`execute` prints the suite ID, scenario ID, result, and elapsed time to stderr as each scenario finishes. In parallel mode, rows appear in completion order. The final summary on stdout still shows the scenario table in report order and the first issue, if any. Add `--verbose` to `execute` for the step trace. Each run replaces `.matato-testing/results/latest.json` with a redacted snapshot of its verdict, scenarios, and optional Git provenance. Missing Git metadata does not block execution or change its exit code; unavailable revisions are `null`. A partial run replaces the previous snapshot, too. The snapshot does not contain step traces, screenshots, baselines, or regression history. If saving fails, use the terminal result, not an earlier snapshot. HTTP replay and JSON result saving work on Linux and macOS. Rust library verification still writes a separate Markdown report.
+`execute` prints the suite ID, scenario ID, result, and elapsed time to stderr as each scenario finishes. The final summary on stdout shows the scenario table in report order and the first issue, if any. Add `--verbose` to `execute` for the step trace. Each run replaces `.matato-testing/results/latest.json` with a redacted snapshot of its verdict, scenarios, and optional Git provenance. Missing Git metadata does not block execution or change its exit code; unavailable revisions are `null`. A partial run replaces the previous snapshot, too. The snapshot does not contain step traces, screenshots, baselines, or regression history. If saving fails, use the terminal result, not an earlier snapshot. HTTP replay and JSON result saving work on Linux and macOS. Rust library verification still writes a separate Markdown report.
 
 | Exit | Result |
 | --- | --- |

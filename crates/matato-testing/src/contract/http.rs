@@ -14,7 +14,8 @@ pub mod socket;
 pub struct HttpSuite {
     pub id: String,
     kind: Option<String>,
-    base_url: Option<String>,
+    #[serde(skip)]
+    pub(crate) login_origin: Option<Url>,
     #[serde(default, deserialize_with = "auth::present")]
     authentication: Option<Vec<auth::Identity>>,
     pub scenarios: Vec<HttpScenario>,
@@ -68,9 +69,7 @@ pub struct Step {
     _description: serde::de::IgnoredAny,
     #[serde(deserialize_with = "method")]
     pub method: Method,
-    #[serde(default)]
     pub path: String,
-    pub url: Option<String>,
     #[serde(default)]
     pub headers: Vec<(String, String)>,
     #[serde(default, deserialize_with = "auth::present")]
@@ -141,16 +140,20 @@ pub(super) fn base_url(target: &str) -> Result<Url, String> {
 }
 
 pub(super) fn resolve_direct(
-    suite: HttpSuite,
-    override_url: Option<&str>,
+    mut suite: HttpSuite,
+    bindings: &super::Bindings,
 ) -> Result<super::Resolved, &'static str> {
-    let url = base_url(
-        override_url
-            .or(suite.base_url.as_deref())
-            .unwrap_or_default(),
-    )
-    .map_err(|_| "invalid HTTP base URL")?;
-    Ok(super::Resolved::Http(suite, url))
+    let origin = bindings
+        .origin
+        .as_deref()
+        .ok_or("direct HTTP suite requires --origin")?;
+    let origin = super::browser::parse_origin(origin).ok_or("invalid HTTP --origin")?;
+    suite.login_origin = bindings
+        .auth_origin
+        .as_deref()
+        .map(|value| super::browser::parse_origin(value).ok_or("invalid HTTP --auth-origin"))
+        .transpose()?;
+    Ok(super::Resolved::Http(suite, origin))
 }
 
 pub(crate) fn validate_suite(suite: &HttpSuite, id: &str, verified: bool) -> Result<(), String> {
@@ -162,8 +165,7 @@ pub(crate) fn validate_suite(suite: &HttpSuite, id: &str, verified: bool) -> Res
         if !suite.is_direct() {
             return Err("invalid direct HTTP manifest".into());
         }
-        base_url(suite.base_url.as_deref().ok_or("missing base_url")?)?;
-    } else if suite.kind.is_some() || suite.base_url.is_some() || suite.authentication.is_some() {
+    } else if suite.kind.is_some() || suite.authentication.is_some() {
         return Err("invalid verified HTTP recipe".into());
     }
     let mut identities = BTreeSet::new();
@@ -193,14 +195,6 @@ impl HttpSuite {
 
     pub(crate) fn is_direct(&self) -> bool {
         self.kind.as_deref() == Some("http")
-    }
-
-    pub(crate) fn has_authentication_config(&self) -> bool {
-        self.authentication.is_some()
-            || self
-                .scenarios
-                .iter()
-                .any(|scenario| scenario.auth_keys().next().is_some())
     }
 
     pub(crate) fn retain_scenario(&mut self, id: &str) -> bool {
@@ -310,22 +304,7 @@ impl Step {
     }
 
     fn validate_target(&self, direct: bool, captures: &BTreeSet<&str>) -> Result<(), String> {
-        if let Some(url) = &self.url {
-            if !direct || !self.path.is_empty() {
-                return Err("absolute url requires a direct suite and no path".into());
-            }
-            let url = Url::parse(url).map_err(|_| "invalid request URL")?;
-            base_url(&url[..url::Position::AfterPath])?;
-            return if url.fragment().is_none() {
-                Ok(())
-            } else {
-                Err("request URL cannot contain a fragment".into())
-            };
-        }
-        if !self.path.starts_with('/')
-            || self.path.contains(['?', '#', '\\', '\r', '\n'])
-            || (!direct && self.path.contains("//"))
-        {
+        if !request_path(&self.path) || (!direct && self.path.contains("//")) {
             return Err("invalid HTTP path".into());
         }
         for segment in self.segments() {
@@ -412,6 +391,13 @@ impl Step {
             && (200..300).contains(&self.status)
             && pointer(&capture.pointer)
     }
+}
+
+fn request_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains(['?', '#', '\\'])
+        && !path.bytes().any(|b| b.is_ascii_control())
 }
 
 fn segments(path: &str) -> impl Iterator<Item = &str> {

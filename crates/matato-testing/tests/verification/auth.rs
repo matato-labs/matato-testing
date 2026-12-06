@@ -42,7 +42,7 @@ fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
     let listener = loopback();
     let project = Project::new(&listener);
     fs::remove_file(project.path("fixture.json")).unwrap();
-    let suite = json!({"kind":"http","id":"publish-and-poll","base_url":project.url,
+    let suite = json!({"kind":"http","id":"publish-and-poll",
     "authentication":[
         {"primitive":"user","primitive_id":"operator","source":{"type":"endpoint","request":{
             "method":"POST","path":"/login","status":201,
@@ -55,7 +55,7 @@ fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
         {"id":"publish","method":"POST","path":"/publish","query":[["tag","one"],["tag","two"]],
             "auth":{"method":"bearer","primitive":"user","primitive_id":"operator"},"body":{"value":"widget"},
             "status":202,"capture":{"name":"job","pointer":"/id"}},
-        {"id":"poll","method":"POST","url":format!("{}poll?view=full",project.url),
+        {"id":"poll","method":"POST","path":"/poll","query":[["view","full"]],
             "auth":{"method":"bearer","primitive":"client","primitive_id":"operator"},
             "body":{"job_id":null},"body_captures":{"/job_id":"job"},"status":200,
             "expect_body":{"state":"done","result":"widget","updated_at":"{{string}}"},
@@ -63,12 +63,12 @@ fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
         {"id":"options","method":"OPTIONS","path":"/jobs/{job}","status":204}
     ]}]});
     let manifest = save_scenario(&project, &suite);
-    let review = project.cli(&["describe", "publish-and-poll"]);
+    let review = project.cli(&["describe", "--id", "publish-and-poll"]);
     assert!(review.status.success(), "{review:?}");
     assert!(String::from_utf8_lossy(&review.stdout).contains("A job returns its original value."));
     let server = thread::spawn(move || serve_job(&listener));
     let output = project
-        .cli_command(&["execute", "*", "--verbose"])
+        .cli_command(&["execute", "--all", "--origin", &project.url, "--verbose"])
         .env("MATATO_JOB_PASSWORD", "job-password-\"\\&+✓")
         .env("MATATO_JOB_KEY", "job-login-key")
         .env("MATATO_JOB_READER", "job-reader-token")
@@ -172,12 +172,12 @@ fn endpoint_token_is_shared_across_scenarios_but_selection_only_loads_its_identi
         "client",
         "billing",
         json!({
-            "method":"POST","url":format!("http://{}/token",oauth.local_addr().unwrap()),"status":200,
+            "method":"POST","path":"/token","status":200,
             "headers":[["Content-Type","Application/X-WWW-Form-Urlencoded; charset=UTF-8"]],
             "form":[["grant_type","client_credentials"],["client_secret",{"env":"MATATO_OAUTH_SECRET"}]]
         }),
     );
-    let suite = json!({"kind":"http","id":"widget-check","base_url":project.url,
+    let suite = json!({"kind":"http","id":"widget-check",
         "authentication":[login,
             env_identity("account", "cleanup", "MATATO_CLEANUP_TOKEN"),
             env_identity("user", "owner", "MATATO_OWNER_TOKEN")],
@@ -190,6 +190,7 @@ fn endpoint_token_is_shared_across_scenarios_but_selection_only_loads_its_identi
         ]
     });
     save_suite(&project, &suite);
+    let login_origin = format!("http://{}", oauth.local_addr().unwrap());
     for (selector, full) in [("widget-check", true), ("first", false)] {
         let oauth = oauth.try_clone().unwrap();
         let login = thread::spawn(move || oauth_exchange(oauth));
@@ -203,11 +204,22 @@ fn endpoint_token_is_shared_across_scenarios_but_selection_only_loads_its_identi
             ];
             for (line, bearer, status) in calls.into_iter().take(if full { 4 } else { 2 }) {
                 let mut stream = accept(&app, line);
-                assert_eq!(read_request(&mut stream, line).0["authorization"], bearer);
+                let (headers, body) = read_request(&mut stream, line);
+                assert_eq!(headers["authorization"], bearer);
+                assert!(body.is_empty());
                 send_response(stream, status, "", "");
             }
         });
-        let mut command = project.cli_command(&["execute", selector, "--verbose"]);
+        let mut command = project.cli_command(&[
+            "execute",
+            "--id",
+            selector,
+            "--origin",
+            &project.url,
+            "--auth-origin",
+            &login_origin,
+            "--verbose",
+        ]);
         command
             .env("MATATO_OAUTH_SECRET", "form credential+&=%é")
             .env("MATATO_CLEANUP_TOKEN", "cleanup-token");
@@ -240,7 +252,7 @@ fn endpoint_token_is_shared_across_scenarios_but_selection_only_loads_its_identi
 fn bad_suite_setup_skips_steps_and_cleanup_while_other_suites_run() {
     let listener = loopback();
     let project = Project::new(&listener);
-    let suite = json!({"kind":"http","id":"widget-check","base_url":project.url,
+    let suite = json!({"kind":"http","id":"widget-check",
         "authentication":[
             login_identity("user", "first", json!({"method":"POST","path":"/login","status":200})),
             env_identity("user", "missing", "MATATO_UNSET_TEST_TOKEN")
@@ -252,13 +264,13 @@ fn bad_suite_setup_skips_steps_and_cleanup_while_other_suites_run() {
     save_suite(&project, &suite);
     save_scenario(
         &project,
-        &json!({"kind":"http","id":"z-health","base_url":project.url,
+        &json!({"kind":"http","id":"z-health",
             "scenarios":[{"id":"z-health","steps":[{"id":"check","method":"GET","path":"/health","status":200}]}]
         }),
     );
     let server = fixture(listener.try_clone().unwrap(), vec![HEALTH], |_| {});
     let output = project
-        .cli_command(&["execute", "*", "--verbose"])
+        .cli_command(&["execute", "--all", "--origin", &project.url, "--verbose"])
         .env_remove("MATATO_UNSET_TEST_TOKEN")
         .output()
         .unwrap();
@@ -294,7 +306,7 @@ fn cancelling_an_inflight_login_reports_cancellation_without_replay() {
     let project = Project::new(&listener);
     save_suite(
         &project,
-        &json!({"kind":"http","id":"widget-check","base_url":project.url,
+        &json!({"kind":"http","id":"widget-check",
             "authentication":[login_identity("user", "operator", json!({
                 "method":"POST","path":"/login","status":200,"timeout_ms":1000
             }))],
@@ -303,7 +315,7 @@ fn cancelling_an_inflight_login_reports_cancellation_without_replay() {
         }),
     );
     let worker = project
-        .cli_command(&["execute", "widget-check"])
+        .cli_command(&["execute", "--id", "widget-check", "--origin", &project.url])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -339,12 +351,13 @@ fn login_redirects_and_invalid_tokens_block_without_bearer_traffic() {
     let project = Project::new(&app);
     save_suite(
         &project,
-        &json!({"kind":"http","id":"widget-check","base_url":project.url,
+        &json!({"kind":"http","id":"widget-check",
             "authentication":[login_identity("user", "operator", json!({"method":"POST",
-                "url":format!("http://{}/token",login.local_addr().unwrap()),"status":200}))],
+                "path":"/token","status":200}))],
             "scenarios":[{"id":"work","steps":[read_step("read", "/work", auth("user", "operator"))]}]
         }),
     );
+    let login_origin = format!("http://{}", login.local_addr().unwrap());
     for (code, diagnostic) in [
         (307, "unexpected HTTP status"),
         (200, "token missing or invalid"),
@@ -360,7 +373,19 @@ fn login_redirects_and_invalid_tokens_block_without_bearer_traffic() {
                 r#"{"access_token":"invalid secret value"}"#,
             );
         });
-        let (path, trace) = read_report(project.cli(&["execute", "widget-check", "--verbose"]), 2);
+        let (path, trace) = read_report(
+            project.cli(&[
+                "execute",
+                "--id",
+                "widget-check",
+                "--origin",
+                &project.url,
+                "--auth-origin",
+                &login_origin,
+                "--verbose",
+            ]),
+            2,
+        );
         server.join().unwrap();
         let snapshot = fs::read_to_string(path).unwrap();
         assert!(trace.contains(diagnostic) && snapshot.contains(diagnostic));
@@ -373,29 +398,67 @@ fn login_redirects_and_invalid_tokens_block_without_bearer_traffic() {
 }
 
 #[test]
-fn an_absolute_bearer_request_cannot_send_to_the_old_origin_after_override() {
-    let original = loopback();
-    let target = loopback();
-    let project = Project::new(&original);
-    save_suite(
-        &project,
-        &json!({"kind":"http","id":"widget-check","base_url":project.url,
-            "authentication":[login_identity("user", "operator", json!({"method":"POST","path":"/login","status":200}))],
-            "scenarios":[{"id":"work","steps":[{"id":"read","method":"GET","status":200,
-                 "url":format!("{}private",project.url),"auth":auth("user", "operator")}]}]
-        }),
-    );
+fn bearer_preflight_checks_both_origins_before_sending_login_credentials() {
+    let app = loopback();
+    let oauth = loopback();
+    let project = Project::new(&app);
+    let suite = json!({"kind":"http","id":"widget-check",
+        "authentication":[login_identity("user", "operator", json!({
+            "method":"POST","path":"/login","status":200
+        }))],
+        "scenarios":[{"id":"work","steps":[read_step("read", "/work", auth("user", "operator"))]}]
+    });
+    save_suite(&project, &suite);
+    let login = format!("http://{}", oauth.local_addr().unwrap());
+    // HTTP bearer traffic requires a literal loopback address, not a DNS name.
+    for (app_origin, login_origin) in [
+        (project.url.replace("127.0.0.1", "localhost"), login.clone()),
+        (project.url.clone(), login.replace("127.0.0.1", "localhost")),
+    ] {
+        let (_, trace) = read_report(
+            project.cli(&[
+                "execute",
+                "--id",
+                "work",
+                "--origin",
+                &app_origin,
+                "--auth-origin",
+                &login_origin,
+                "--verbose",
+            ]),
+            2,
+        );
+        assert!(trace.contains("authentication request destination not allowed"));
+    }
+    unreachable_before_replay(oauth);
+    unreachable_before_replay(app);
+}
+
+#[test]
+fn an_authority_in_a_request_path_blocks_before_login_or_replay() {
+    let app = loopback();
+    let login = loopback();
+    let project = Project::new(&app);
+    let login_host = login.local_addr().unwrap();
+    let suite = json!({"kind":"http","id":"widget-check",
+        "authentication":[login_identity("user", "operator", json!({"method":"POST","path":"/login","status":200}))],
+        "scenarios":[{"id":"work","steps":[read_step("read", &format!("//{login_host}/private"), auth("user", "operator"))]}]
+    });
+    save_suite(&project, &suite);
     let (_, trace) = read_report(
         project.cli(&[
             "execute",
+            "--id",
             "widget-check",
-            "--url",
-            &format!("http://{}", target.local_addr().unwrap()),
+            "--origin",
+            &project.url,
+            "--auth-origin",
+            &format!("http://{login_host}"),
             "--verbose",
         ]),
         2,
     );
-    assert!(trace.contains("destination not allowed"));
-    unreachable_before_replay(original);
-    unreachable_before_replay(target);
+    assert!(trace.contains("invalid or unsupported suite manifest"));
+    unreachable_before_replay(login);
+    unreachable_before_replay(app);
 }

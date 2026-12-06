@@ -26,8 +26,8 @@ impl SafeLabel {
 
     /// Call only on the parsed selector, never on arbitrary argv.
     pub fn selector(value: &str) -> Self {
-        if value == "*" {
-            Self("*".into())
+        if value == "--all" {
+            Self("--all".into())
         } else {
             Self::id(value)
         }

@@ -13,10 +13,9 @@ fn manifest() -> Value {
     serde_json::from_str(include_str!("fixtures/browser/crud.json")).unwrap()
 }
 
-fn existing_manifest(origin: &str) -> Value {
+fn existing_manifest() -> Value {
     let mut suite = manifest();
     suite.as_object_mut().unwrap().remove("fixture");
-    suite["origin"] = json!(origin);
     suite
 }
 
@@ -50,71 +49,123 @@ fn describes_interactive_suites_without_target_and_rejects_unsupported_steps() {
     let root = root.path();
     let mut suite = manifest();
     save(root, &suite);
-    let report = result(cli(root).args(["describe", SCENARIO]).output().unwrap(), 0);
+    let report = result(
+        cli(root)
+            .args(["describe", "--id", SCENARIO])
+            .output()
+            .unwrap(),
+        0,
+    );
     assert!(report.contains("fresh_context"));
     assert!(report.contains("Create, update, and delete"));
     assert!(!report.contains("Synthetic Alpha"));
     assert!(!root.join(".matato-testing/results").exists());
 
-    let execute =
-        |args: &[&str]| result(cli(root).args(["execute"]).args(args).output().unwrap(), 2);
-    assert!(execute(&[SCENARIO]).contains("required binding missing"));
+    let execute = |args: &[&str], code| {
+        result(
+            cli(root)
+                .args(["execute", "--id", SCENARIO])
+                .args(args)
+                .output()
+                .unwrap(),
+            code,
+        )
+    };
+    assert!(execute(&[], 2).contains("required binding missing"));
     assert!(
-        execute(&[SCENARIO, "--fixture", FIXTURE, "--suite-mode", "parallel"])
-            .contains("requires sequential mode")
+        execute(&["--origin", "http://localhost:8000"], 3)
+            .contains("binding is invalid or does not match")
+    );
+    assert!(
+        execute(
+            &["--fixture", FIXTURE, "--origin", "http://localhost:8000"],
+            3
+        )
+        .contains("binding is invalid or does not match")
     );
 
     let step = &mut suite["scenarios"][0]["steps"][0];
     step["script"] = json!("not allowed on a typed action");
     save(root, &suite);
-    let report = result(cli(root).args(["describe", SCENARIO]).output().unwrap(), 3);
-    assert!(report.contains("invalid interactive browser manifest"));
-    assert!(
-        execute(&[SCENARIO, "--fixture", FIXTURE])
-            .contains("invalid or unsupported suite manifest")
+    let report = result(
+        cli(root)
+            .args(["describe", "--id", SCENARIO])
+            .output()
+            .unwrap(),
+        3,
     );
+    assert!(report.contains("invalid interactive browser manifest"));
+    assert!(execute(&["--fixture", FIXTURE], 2).contains("invalid or unsupported suite manifest"));
 }
 
 #[test]
-fn describes_saved_origin_and_rejects_rebinding_without_contacting_it() {
+fn existing_app_requires_an_explicit_selection_and_a_runtime_origin() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let describe = || cli(root).args(["describe", SCENARIO]).output().unwrap();
-    let suite = existing_manifest("https://matato-pi.example.invalid");
+    let describe = || {
+        cli(root)
+            .args(["describe", "--id", SCENARIO])
+            .output()
+            .unwrap()
+    };
+    let mut suite = existing_manifest();
     save(root, &suite);
     let output = result(describe(), 0);
-    assert!(output.contains("Saved browser origin: https://matato-pi.example.invalid/"));
+    assert!(output.contains("fresh_context"));
+    assert!(!output.contains("Saved browser origin"));
     assert!(!output.contains("Synthetic Alpha"));
     assert!(!root.join(".matato-testing/results").exists());
 
-    let output = result(
-        cli(root)
-            .args(["execute", SCENARIO, "--fixture", FIXTURE])
-            .output()
-            .unwrap(),
-        2,
-    );
+    let execute = |args: &[&str], code| {
+        result(
+            cli(root)
+                .env_remove("MATATO_BROWSER_DRIVER_DIR")
+                .args(["execute", "--verbose"])
+                .args(args)
+                .output()
+                .unwrap(),
+            code,
+        )
+    };
+    let origin = "http://localhost:8000";
+    assert!(execute(&["--all", "--origin", origin], 2).contains("requires explicit selection"));
+    assert!(execute(&["--id", SCENARIO], 2).contains("requires --origin"));
+    let mismatch = "binding is invalid or does not match";
     assert!(
-        output.contains("binding is invalid or does not match"),
-        "{output}"
+        execute(
+            &["--id", SCENARIO, "--fixture", FIXTURE, "--origin", origin],
+            3
+        )
+        .contains(mismatch)
     );
-    let mut both_targets = suite.clone();
-    both_targets["fixture"] = json!(FIXTURE);
-    let mut no_target = suite;
-    no_target.as_object_mut().unwrap().remove("origin");
-    for invalid in [both_targets, no_target] {
-        save(root, &invalid);
-        assert!(result(describe(), 3).contains("invalid interactive browser manifest"));
-    }
+    assert!(execute(&["--id", SCENARIO, "--origin", origin], 2).contains("platform unavailable"));
 
     for origin in [
         "https://user:pass@matato-pi.example.invalid",
         "https://matato-pi.example.invalid/settings",
         "http://matato-pi.example.invalid",
     ] {
-        save(root, &existing_manifest(origin));
-        assert!(result(describe(), 3).contains("invalid interactive browser manifest"));
+        let output = execute(&["--id", SCENARIO, "--origin", origin], 2);
+        assert!(
+            output.contains(mismatch) && !output.contains(origin),
+            "{output}"
+        );
     }
+    suite["origin"] = json!(origin);
+    save(root, &suite);
+    assert!(result(describe(), 3).contains("invalid interactive browser manifest"));
+    let bulk = execute(&["--all", "--origin", origin], 2);
+    assert!(bulk.contains("no eligible suites"), "{bulk}");
+    assert!(bulk.contains("requires explicit selection"), "{bulk}");
+    let report: Value = serde_json::from_slice(
+        &fs::read(root.join(".matato-testing/results/latest.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(report["suites"][0]["status"], "excluded");
+    assert!(
+        execute(&["--id", SCENARIO, "--origin", origin], 2)
+            .contains("invalid or unsupported suite manifest")
+    );
 }
 
 #[cfg(all(feature = "browser", target_os = "linux"))]
@@ -194,7 +245,7 @@ mod native {
                     "MATATO_INTERACTIVE_FIXTURE_POLICY",
                     self.dir.path().join("policy.json"),
                 )
-                .args(["execute", id, "--fixture", FIXTURE, "--verbose"]);
+                .args(["execute", "--id", id, "--fixture", FIXTURE, "--verbose"]);
             command
         }
 
@@ -236,13 +287,14 @@ mod native {
 
     #[test]
     #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
-    fn replays_saved_origin_without_managing_or_rebinding_the_app() {
+    fn replays_runtime_origin_without_managing_the_app() {
         let project = Project::new();
         let other = TcpListener::bind("127.0.0.1:0").unwrap();
         other.set_nonblocking(true).unwrap();
         let mut app = project.existing_app(&other);
         let root = project.dir.path();
-        let mut suite = existing_manifest(&project.origin.replace("127.0.0.1", "localhost"));
+        let origin = project.origin.replace("127.0.0.1", "localhost");
+        let mut suite = existing_manifest();
         suite["scenarios"][0]["steps"].as_array_mut().unwrap().extend([
             json!({"id":"show-saved","action":"click","selector":{"role":"button","name":"Open saved view"}}),
             json!({"id":"saved-view","action":"assert_text","selector":{"test_id":"status"},"text":"Saved view loaded"}),
@@ -252,7 +304,14 @@ mod native {
         let execute = |code| {
             result(
                 cli(root)
-                    .args(["execute", SCENARIO, "--verbose"])
+                    .args([
+                        "execute",
+                        "--id",
+                        "widgets",
+                        "--origin",
+                        &origin,
+                        "--verbose",
+                    ])
                     .output()
                     .unwrap(),
                 code,
@@ -269,7 +328,7 @@ mod native {
             audit.contains("SAVED_VIEW") && !audit.contains("SOCKET"),
             "{audit}"
         );
-        assert!(!report.contains(&project.origin) && !report.contains("Synthetic Alpha"));
+        assert!(!report.contains(&origin) && !report.contains("Synthetic Alpha"));
         assert!(!report.contains("fixture-proof") && !report.contains(".stop (cleanup)"));
         assert!(report.contains("browser-cleanup (cleanup): pass"));
 
@@ -293,7 +352,7 @@ mod native {
             {"id":"still-home","action":"assert_url","path":"/"},
         ]);
         save(root, &suite);
-        assert!(execute(2).contains("outside saved browser origin"));
+        assert!(execute(2).contains("outside the bound origin"));
         assert_eq!(
             other.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
