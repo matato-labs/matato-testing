@@ -20,7 +20,7 @@ Omit `fixture`. Store navigation paths in the manifest and select the instance a
 }
 ```
 
-Use HTTP for loopback (`localhost`, an IPv4 loopback address, or `[::1]`). `localhost` over HTTP connects to `127.0.0.1`; use `[::1]` for an IPv6-only listener. Use HTTPS with a trusted certificate for a remote instance. An origin has no credentials, subpath, query string, or fragment. Do not pass `--url`, `--profile`, or `--fixture`.
+Use HTTP for loopback (`localhost`, an IPv4 loopback address, or `[::1]`). `localhost` over HTTP connects to `127.0.0.1`; use `[::1]` for an IPv6-only listener. Use HTTPS with a trusted certificate for a remote instance. An origin has no credentials, subpath, query string, or fragment. Do not pass `--url` or `--fixture`.
 
 ```sh
 matato-testing describe --id bot-settings
