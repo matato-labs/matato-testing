@@ -457,17 +457,17 @@ impl Evidence {
         }
     }
 
+    fn step_cost(key: &StepKey) -> usize {
+        // Charge owned data, including the duplicate key in a screenshot link.
+        let labels = [&key.suite_id, key.scope.label(), &key.step_id];
+        512 + 2 * labels.iter().map(|s| s.as_str().len()).sum::<usize>()
+    }
+
     pub fn record(&mut self, mut step: StepEvidence) {
         if step.status == StepStatus::NotRun {
             step = StepEvidence::not_run(step.key, step.phase);
         }
-        // Charge owned data (including the duplicate key in a screenshot link).
-        let labels = [
-            &step.key.suite_id,
-            step.key.scope.label(),
-            &step.key.step_id,
-        ];
-        let cost = 512 + 2 * labels.iter().map(|s| s.as_str().len()).sum::<usize>();
+        let cost = Self::step_cost(&step.key);
         if self.omitted == 0 && cost <= self.remaining {
             self.remaining -= cost;
             self.steps.push(step);
@@ -488,6 +488,7 @@ impl Evidence {
         if len > SCREENSHOT_LIMIT
             || self.screenshot_bytes + len > SCREENSHOT_TOTAL
             || self.omitted > 0
+            || Self::step_cost(key) > self.remaining
         {
             return Artifact::Missing(MissingReason::Budget);
         }

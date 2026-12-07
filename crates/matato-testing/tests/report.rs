@@ -302,6 +302,53 @@ mod execute_reports {
     }
 
     #[test]
+    fn screenshot_storage_stops_before_the_first_omitted_step() {
+        let root = tempfile::tempdir().unwrap();
+        let id = new_run_id().unwrap();
+        let mut evidence = Evidence::open(root.path(), &id).unwrap();
+        let name = "a_".repeat(2047) + "a";
+        // Leave room for one more long step, but not for the short step after it.
+        for _ in 0..117 {
+            evidence.record(step(
+                &name,
+                StepStatus::Pass,
+                StepPayload::None(MissingReason::NotApplicable),
+            ));
+        }
+        let mut last = step(&name, StepStatus::Pass, StepPayload::RecipeReported);
+        let screenshot = evidence.screenshot(&last.key, PNG);
+        assert!(matches!(screenshot, Artifact::Link(_)));
+        last.payload = StepPayload::Browser {
+            action: BrowserAction::Navigate,
+            screenshot,
+        };
+        evidence.record(last);
+        let mut omitted = step(
+            "omitted-step",
+            StepStatus::Pass,
+            StepPayload::RecipeReported,
+        );
+        let screenshot = evidence.screenshot(&omitted.key, PNG);
+        assert!(matches!(
+            screenshot,
+            Artifact::Missing(MissingReason::Budget)
+        ));
+        omitted.payload = StepPayload::Browser {
+            action: BrowserAction::Navigate,
+            screenshot,
+        };
+        evidence.record(omitted);
+
+        let path = report::finish(evidence, &summary(&id, Status::Pass)).unwrap();
+        let dir = path.parent().unwrap();
+        assert!(dir.join("screenshot-000001.png").is_file());
+        assert!(!dir.join("screenshot-000002.png").exists());
+        let markdown = fs::read_to_string(path).unwrap();
+        assert!(markdown.contains("[screenshot-000001.png](screenshot-000001.png)"));
+        assert!(markdown.contains("1 step records omitted at capture"));
+    }
+
+    #[test]
     fn capture_budget_preserves_verdict_and_first_failure() {
         let root = tempfile::tempdir().unwrap();
         let id = new_run_id().unwrap();
