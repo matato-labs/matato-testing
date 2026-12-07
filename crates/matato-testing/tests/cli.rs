@@ -91,6 +91,13 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
     let root_override = cli(&["describe", "--id", "order.payment-declined", "--root", root]);
     assert_eq!(root_override.status.code(), Some(3), "{root_override:?}");
 
+    let removed_profile = cli(&["execute", "--all", "--profile", "managed"]);
+    assert_eq!(
+        removed_profile.status.code(),
+        Some(3),
+        "{removed_profile:?}"
+    );
+
     let description = cli(&["describe", "--id", "order.payment-declined"]);
     assert!(description.status.success(), "{description:?}");
     let description = String::from_utf8(description.stdout).unwrap();

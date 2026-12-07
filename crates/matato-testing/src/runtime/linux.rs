@@ -96,7 +96,6 @@ pub(super) fn execute(
             stderr: streams.stderr.summary(STDERR_LIMIT),
             exit_code: status.and_then(ExitStatus::code),
             signal: status.and_then(ExitStatusExt::signal),
-            recipe_assertions_verified: false,
         });
     }
     match (output, cleanup) {

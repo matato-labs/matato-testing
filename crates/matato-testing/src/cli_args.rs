@@ -12,13 +12,13 @@ const DESCRIBE: &str = "  matato-testing describe (--all | --id ID) [--scenarios
   --id ID      Describe a named suite or a unique scenario.
   --scenarios  Print only scenario IDs, one per line.
   --suites     Print only named suite IDs, one per line.";
-const EXECUTE: &str = "  matato-testing execute (--all | --id ID) [--origin ORIGIN] [--auth-origin ORIGIN] [--profile ID] [--url URL] [--fixture ID] [--verbose]
+const EXECUTE: &str = "  matato-testing execute (--all | --id ID) [--origin ORIGIN] [--auth-origin ORIGIN] [--url URL] [--fixture ID] [--verbose]
 
   --all                Run eligible suites in order. Excludes interactive browsers.
   --id ID              Run a named suite or a unique scenario.
   --origin ORIGIN      App origin for direct HTTP and existing-app browser suites.
   --auth-origin ORIGIN HTTP login origin. Defaults to the app origin.
-  --profile, --url, --fixture  Bind command, verified, or managed suites.
+  --url, --fixture  Bind verified or managed suites.
   --verbose            Include step results.
 
   Example: matato-testing execute --id web-settings --origin http://localhost:4001";
@@ -112,7 +112,6 @@ fn execute(flags: &[&str]) -> Result<ExecuteArgs, &'static str> {
             }
             "--origin" => &mut bindings.origin,
             "--auth-origin" => &mut bindings.auth_origin,
-            "--profile" => &mut bindings.profile,
             "--url" => &mut bindings.url,
             "--fixture" => &mut bindings.fixture,
             _ => return Err("unexpected execute argument"),

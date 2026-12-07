@@ -189,7 +189,6 @@ impl Execution {
         }
         if wildcard && !identity.direct_http && !self.bindings.supplied(identity.kind) {
             let reason = match identity.kind {
-                Kind::Command => Diagnostic::ExcludedCommandProfile,
                 Kind::Http => Diagnostic::ExcludedHttpUrl,
                 Kind::Browser => Diagnostic::ExcludedBrowserBinding,
                 Kind::InteractiveBrowser => unreachable!(),
@@ -207,10 +206,6 @@ const MISSING_ORIGIN: &str = "direct suite requires --origin";
 
 fn retain_scenario(suite: &mut Resolved, id: &str) -> bool {
     match suite {
-        Resolved::Command(suite) => {
-            suite.suite.scenarios.retain(|scenario| scenario.id == id);
-            !suite.suite.scenarios.is_empty()
-        }
         Resolved::Http(suite, _) => suite.retain_scenario(id),
         Resolved::Browser(suite, _) => {
             suite.scenarios.retain(|scenario| scenario.id == id);
@@ -276,8 +271,7 @@ pub fn run_with_progress(
         execution.selector.label(),
         ReportKind::Latest { verbose },
         |run, evidence| {
-            let schedule =
-                execution.execute(|suite, run_id| dispatch(suite, run_id, evidence, &progress));
+            let schedule = execution.execute(|suite, _| dispatch(suite, evidence, &progress));
             match schedule {
                 Ok(schedule) => {
                     run.verdict = schedule.verdict;
@@ -321,7 +315,7 @@ pub(crate) fn run_candidate(
             scenario: None,
         };
         let start = Instant::now();
-        let observed = dispatch(suite, run_id, evidence, &|_, _| {});
+        let observed = dispatch(suite, evidence, &|_, _| {});
         let mut row = suite_row(Row {
             selection: &selection,
             disposition: Disposition::Observed(observed),
@@ -347,7 +341,6 @@ fn candidate_coverage(suite: &Resolved) -> (&str, usize, bool) {
         ),
         Resolved::Browser(suite, _) => (&suite.id, suite.scenarios.len(), true),
         Resolved::InteractiveBrowser(suite) => (&suite.id, suite.scenarios.len(), true),
-        Resolved::Command(suite) => (&suite.suite.id, suite.suite.scenarios.len(), true),
     }
 }
 
@@ -440,7 +433,6 @@ fn safe_diagnostic(error: &'static str) -> Diagnostic {
         "suite manifest changed during execution" => Diagnostic::ChangedManifest,
         UNUSED_BINDING
         | "supplied binding does not match the verified binding"
-        | "unknown profile"
         | "invalid HTTP base URL"
         | "invalid HTTP --origin"
         | "invalid HTTP --auth-origin"

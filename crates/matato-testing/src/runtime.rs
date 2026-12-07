@@ -92,16 +92,6 @@ pub fn execute(command: &CommandSpec, target: &str, run_id: &str) -> Result<Comm
     platform::execute(command, target, run_id, true, None)
 }
 
-pub(crate) fn execute_observed(
-    command: &CommandSpec,
-    target: &str,
-    run_id: &str,
-) -> (Result<CommandOutput, String>, Option<CommandEvidence>) {
-    let mut observation = None;
-    let output = platform::execute(command, target, run_id, true, Some(&mut observation));
-    (output, observation)
-}
-
 pub(crate) fn command_diagnostic(cancellable: bool, failure: Diagnostic) -> Diagnostic {
     if cancellable && is_cancelled() {
         Diagnostic::Cancelled

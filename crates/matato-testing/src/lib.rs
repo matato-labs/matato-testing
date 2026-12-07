@@ -7,7 +7,6 @@ pub mod execution;
 pub mod http_replay;
 mod parallel;
 pub mod planning;
-pub mod replay;
 pub mod report;
 pub mod runtime;
 mod terminal;

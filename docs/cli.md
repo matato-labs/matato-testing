@@ -15,7 +15,7 @@ Save declarative HTTP, WebSocket, or interactive browser scenarios in `suite.jso
 
 ## Library-only verification
 
-The CLI does not stage, verify, or revise drafts. This workflow is available through the Rust library for policy-gated HTTP, read-only browser, or pinned command suites.
+The CLI does not stage, verify, or revise drafts. This workflow is available through the Rust library for policy-gated HTTP and read-only browser suites. CLI targets (`kind: "command"`) are not supported.
 
 Remove `version` from older `suite.json` files and nested `recipe` objects. For verified suites, the old receipt covers the original manifest bytes. Archive the old suite outside the suite catalog before you stage and verify the updated suite under the same ID.
 
@@ -63,26 +63,6 @@ The operator supplies a separate JSON file (max 64 KiB) for a disposable synthet
 
 Pin the exact origin, fixture ID, state endpoint, and literal read-only page paths. Use self-contained synthetic pages. The runner checks the actual empty app state before replay and after browser cleanup. It does not reset the fixture.
 
-### Command policy: existing pinned managed fixture
-
-Command suites reuse an existing trusted harness. Use `kind: "command"`, a `recipe`, and `binding: {"kind":"command","profile":"managed"}` with the actual profile ID. Only `suite.json` and `plan.md` may be new.
-
-```text
-{
-  "profile": "managed",
-  "target": "http://127.0.0.1:18765/",
-  "files": {
-    ".matato-testing/project.json": "<SHA-256 of exact profile bytes>",
-    "fixture/entrypoint": "<SHA-256 of exact entrypoint bytes>"
-  },
-  "scenarios": {
-    "widget": {"program":"fixture/entrypoint","args":["check"],"cwd":".","timeout_ms":1500}
-  }
-}
-```
-
-Pin the target, profile, lifecycle and replay entrypoints, and all helper files. Name extra inputs in the draft's `references`. Pin each invocation's program, args, cwd, and timeout. Do not edit the harness or depend on unpinned inputs or unknown host state. The [command contract](v1-contract.md) applies to staged and saved runs. Managed `stop` must verify that owned state is gone before exiting zero. Command suites do not support external profiles.
-
 ## Describe
 
 Use `describe` without options to print usage. In Pi, use `/matato-testing describe` with the same options. Neither help nor inventory contacts a target, resolves credentials, or replaces a report.
@@ -108,7 +88,6 @@ Bare `execute` prints usage and succeeds without reading suites, starting target
 | Verified read-only browser | `--url <origin> --fixture <id>` |
 | [Existing browser instance](interactive-browser.md#use-an-existing-instance) | `--id ID --origin <app-origin>`. No fixture policy. |
 | [Managed interactive browser](interactive-browser.md#use-a-managed-fixture) | `--fixture <id>` and an operator fixture policy. Explicit suite or scenario selection only. |
-| [Command](v1-contract.md) | `--profile <id>` |
 
 ```sh
 matato-testing execute --id publish-and-poll --origin http://127.0.0.1:18765
@@ -116,7 +95,7 @@ matato-testing execute --all --origin https://api.example.test --auth-origin htt
 matato-testing execute --id health-check --url http://127.0.0.1:18765
 ```
 
-An origin contains a scheme, host, and optional port, not an API prefix. Put the prefix in request paths. `--origin` does not replace a fixture target, command profile, or verified binding. Verified suites require intact contents and the exact saved binding, but not the verification policy file or historical report.
+An origin contains a scheme, host, and optional port, not an API prefix. Put the prefix in request paths. `--origin` does not replace a fixture target or verified binding. Verified suites require intact contents and the exact saved binding, but not the verification policy file or historical report.
 
 `--all` discovers both catalog directories. It excludes interactive browser suites even with an origin, and skips verified suites without their required bindings. If any selected direct HTTP suite lacks an origin, the CLI names an affected suite and stops before starting **any** suite. If no suite is eligible, it reports the exclusion instead. Replay runs one suite at a time in catalog ID order. Scenarios and steps run in declaration order. [`repeat.mode`](http-suites.md#response-templates-and-repetition) controls only requests within one HTTP step.
 

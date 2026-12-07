@@ -46,7 +46,6 @@ fn render(
         StepPayload::None(reason) => {
             let _ = write!(line, "; evidence missing: {reason}");
         }
-        StepPayload::RecipeReported => line.push_str("; recipe-reported (not observed directly)"),
         StepPayload::Command(cmd) => command_line(&mut line, cmd),
         StepPayload::Http { request, response } => {
             http_line(&mut line, request.as_ref(), response.as_ref())
@@ -94,9 +93,6 @@ fn command_line(line: &mut String, cmd: &CommandEvidence) {
         if let Some(value) = value {
             let _ = write!(line, "; {label}: {value}");
         }
-    }
-    if cmd.recipe_assertions_verified {
-        line.push_str("; recipe result envelope and exit agreement verified");
     }
 }
 

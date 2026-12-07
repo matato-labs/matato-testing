@@ -1,18 +1,15 @@
 #![cfg(target_os = "linux")]
 
 use matato_testing::{
-    contract::{Cleanup, CommandSpec, RuntimeProfile, Scenario, Status, http::HttpSuite},
+    contract::{Cleanup, Status, http::HttpSuite},
     evidence::{Diagnostic, Evidence, SafeLabel, SafeValue, StepStatus, SuiteOutcome},
-    http_replay, replay,
+    http_replay,
     report::{RunSummary, SuiteRow, terminal_run},
-    runtime::Runtime,
 };
 use serde_json::json;
 use std::{
-    fs,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
-    path::Path,
     thread,
     time::{Duration, Instant},
 };
@@ -42,132 +39,6 @@ fn render(evidence: &Evidence, outcome: SuiteOutcome) -> String {
         },
         Some(evidence),
     )
-}
-
-#[test]
-fn command_capture_preserves_verified_verdicts_and_distinguishes_process_errors() {
-    let root = tempfile::tempdir().unwrap();
-    fs::write(root.path().join("cwd-marker"), "").unwrap();
-    let mut evidence = Evidence::open(root.path(), ID).unwrap();
-    let recipe = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/replay/recipe.sh");
-    let mut results = Vec::new();
-    for (mode, status) in [
-        ("noisy", StepStatus::Pass),
-        ("limit", StepStatus::Pass),
-        ("fail", StepStatus::Fail),
-        ("blocked", StepStatus::Blocked),
-        ("mismatch", StepStatus::Blocked),
-        ("overflow", StepStatus::Blocked),
-        ("signal", StepStatus::Blocked),
-        ("not-spawned", StepStatus::Blocked),
-    ] {
-        let scenario = Scenario {
-            id: mode.into(),
-            replay: CommandSpec {
-                program: if mode == "not-spawned" {
-                    root.path().join("fixture-private-program")
-                } else {
-                    recipe.clone()
-                },
-                args: vec![
-                    mode.into(),
-                    mode.into(),
-                    "literal $HOME; echo split".into(),
-                    String::new(),
-                ],
-                cwd: root.path().into(),
-                timeout_ms: 5000,
-            },
-        };
-        let result = replay::run_with_evidence(
-            "checkout",
-            &scenario,
-            "disposable fixture",
-            "replay-test",
-            &mut evidence,
-        );
-        assert_eq!(result.status, status, "{mode}: {result:?}");
-        assert!(!root.path().join("owned-fixture").exists());
-        results.push(result);
-    }
-    assert_eq!(results[2].expected, Some(SafeValue::Redacted));
-    assert_eq!(results[2].actual, Some(SafeValue::Redacted));
-    assert_eq!(
-        results[4].detail,
-        Some(SafeValue::Diagnostic(Diagnostic::InvalidRecipeResult))
-    );
-    let report = render(
-        &evidence,
-        SuiteOutcome {
-            scenarios: results,
-            cleanup: Cleanup::NotRequired,
-            diagnostic: None,
-        },
-    );
-    for observed in [
-        "stderr: truncated",
-        "stdout: truncated",
-        "exit code: 2",
-        "signal: 9",
-        "evidence missing: not attempted",
-        "recipe-reported-step",
-        "recipe-reported (not observed directly)",
-    ] {
-        assert!(report.contains(observed), "{observed}: {report}");
-    }
-    for private in [
-        "fixture-private-stderr",
-        "fixture-private-program",
-        "verify-rejection",
-        "literal $HOME",
-        "confirmed",
-        "Missing payment fixture",
-    ] {
-        assert!(!report.contains(private), "{private}: {report}");
-    }
-}
-
-#[test]
-fn managed_runtime_cleans_up_after_failed_readiness() {
-    let root = tempfile::tempdir().unwrap();
-    let mut evidence = Evidence::open(root.path(), ID).unwrap();
-    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/replay/recipe.sh");
-    let command = |mode: &str| CommandSpec {
-        program: program.clone(),
-        args: vec!["runtime".into(), mode.into()],
-        cwd: root.path().into(),
-        timeout_ms: 5000,
-    };
-    let profile = RuntimeProfile::Managed {
-        target: "disposable fixture".into(),
-        start: command("runtime-start"),
-        readiness: command("runtime-unready"),
-        stop: command("runtime-stop"),
-    };
-    let mut runtime = Runtime::new(&profile, ID);
-    assert_eq!(
-        runtime.prepare_with_evidence("checkout", &mut evidence),
-        Err(Diagnostic::SetupFailed)
-    );
-    assert!(runtime.cleanup_required());
-    assert!(root.path().join("runtime-owned").is_dir());
-    assert_eq!(
-        runtime.finish_with_evidence("checkout", &mut evidence),
-        Ok(())
-    );
-    assert!(!root.path().join("runtime-owned").exists());
-    let report = render(
-        &evidence,
-        SuiteOutcome {
-            scenarios: Vec::new(),
-            cleanup: Cleanup::Passed,
-            diagnostic: Some(Diagnostic::SetupFailed),
-        },
-    );
-    assert!(report.contains("start (setup): pass"));
-    assert!(report.contains("readiness (setup): blocked"));
-    assert!(report.contains("stop (cleanup): pass"));
-    assert!(!report.contains("fixture-private-stderr"));
 }
 
 fn http_fixture(exchanges: &'static [(&str, &str, &str)]) -> (url::Url, thread::JoinHandle<()>) {

@@ -15,7 +15,6 @@ pub enum Diagnostic {
     MissingBinding,
     BindingMismatch,
     ChangedManifest,
-    ExcludedCommandProfile,
     ExcludedHttpUrl,
     ExcludedBrowserBinding,
     ExplicitSelectionRequired,
@@ -35,7 +34,6 @@ pub enum Diagnostic {
     TransportFailed,
     InteractionFailed,
     SupervisionFailed,
-    InvalidRecipeResult,
     AssertionMismatch,
     CleanupFailed,
     Cancelled,
@@ -78,7 +76,6 @@ impl Diagnostic {
 
     fn selection_message(self) -> Option<&'static str> {
         Some(match self {
-            Self::ExcludedCommandProfile => "excluded: command suite requires --profile",
             Self::ExcludedHttpUrl => "excluded: HTTP suite requires --url",
             Self::ExcludedBrowserBinding => "excluded: browser suite requires --url and --fixture",
             Self::ExplicitSelectionRequired => {
@@ -117,7 +114,6 @@ impl Diagnostic {
             Self::TransportFailed => "transport failed",
             Self::InteractionFailed => "browser interaction failed",
             Self::SupervisionFailed => "process supervision failed",
-            Self::InvalidRecipeResult => "invalid recipe result",
             Self::AssertionMismatch => "assertion mismatch",
             Self::CleanupFailed => "cleanup failed",
             Self::Cancelled => "run cancelled",

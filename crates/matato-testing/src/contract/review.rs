@@ -40,7 +40,7 @@ pub(crate) fn read(root: &Path, selected: Selection) -> Result<Review, &'static 
         scenarios
             .into_iter()
             .filter(|scenario| id.is_none_or(|id| scenario["id"].as_str() == Some(id)))
-            .map(|scenario| decode(kind, scenario))
+            .map(decode)
             .collect::<Result<Vec<_>, _>>()?
     };
     if scenarios.is_empty() {
@@ -71,19 +71,12 @@ impl From<super::interactive::Scenario> for Scenario {
     }
 }
 
-fn decode(kind: Kind, value: serde_json::Value) -> Result<Scenario, &'static str> {
-    let mut scenario: Scenario =
+fn decode(value: serde_json::Value) -> Result<Scenario, &'static str> {
+    let scenario: Scenario =
         serde_json::from_value(value).map_err(|_| "invalid scenario description or step")?;
     validate_id(&scenario.id).map_err(|_| "invalid scenario ID")?;
     for step in scenario.steps.iter().chain(&scenario.cleanup) {
         validate_id(&step.id).map_err(|_| "invalid step ID")?;
-    }
-    if kind == Kind::Command && scenario.steps.is_empty() {
-        scenario.steps.push(Step {
-            id: "replay".into(),
-            description: None,
-            action: None,
-        });
     }
     Ok(scenario)
 }

@@ -117,7 +117,6 @@ pub fn new_run_id() -> Result<String, ReportError> {
 
 #[derive(Clone, Debug)]
 pub enum BindingLabel {
-    Profile(SafeLabel),
     Http,
     BrowserFixture(SafeLabel),
     BrowserOrigin,
@@ -310,7 +309,6 @@ fn suite_line(suite: &SuiteRow, markdown: bool) -> String {
         .verdict
         .map_or("excluded", |value| status(value.into()));
     let binding = match &suite.binding {
-        Some(BindingLabel::Profile(id)) => format!("profile {}", display_label(id, markdown)),
         Some(BindingLabel::Http) => "HTTP target".into(),
         Some(BindingLabel::BrowserOrigin) => "runtime browser origin".into(),
         Some(BindingLabel::BrowserFixture(id)) => {

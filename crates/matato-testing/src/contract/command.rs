@@ -53,16 +53,6 @@ fn resolve_path(inputs: &Inputs<'_>, path: &Path, directory: bool) -> Result<Pat
 }
 
 impl RuntimeProfile {
-    pub(super) fn programs(&self) -> [&CommandSpec; 3] {
-        let Self::Managed {
-            start,
-            readiness,
-            stop,
-            ..
-        } = self;
-        [start, readiness, stop]
-    }
-
     pub(crate) fn resolve(&mut self, inputs: &Inputs<'_>) -> Result<(), String> {
         let Self::Managed {
             target,

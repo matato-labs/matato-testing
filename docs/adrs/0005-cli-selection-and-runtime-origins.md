@@ -56,7 +56,7 @@ flowchart TD
 | HTTP endpoint-based bearer login | Store the login path. Resolve it against `--auth-origin`, defaulting to `--origin`. The override applies to login only. Environment-token identities do not contact a login endpoint. |
 | Existing-app interactive browser | Remove manifest `origin`. An interactive manifest without `fixture` uses `--origin` and still requires `--id`. Preserve browser gateway restrictions. |
 | Managed interactive browser | A manifest with `fixture` still uses the operator fixture policy and its owned target. A runtime origin cannot redirect it. |
-| Verified replay and command suites | Preserve exact saved bindings, including the verified `--url` check where applicable. Do not reinterpret `--origin` as permission to override a receipt, fixture, or command profile. |
+| Verified replay | Preserve exact saved bindings, including the verified `--url` check where applicable. Do not reinterpret `--origin` as permission to override a receipt or fixture. |
 
 Keep login credentials scoped to the login request and bearer tokens scoped to the app origin. Preserve HTTPS and loopback rules, preflight checks, send-time origin checks, no redirects, and redaction. An auth override does not authorize an API request or a browser navigation to that origin.
 

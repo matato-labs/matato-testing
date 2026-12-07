@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     contract::{
-        CoveredFile, Inputs, Resolved, nonce, project_root, suite_dir, verification_digest,
+        CoveredFile, Resolved, nonce, project_root, suite_dir, verification_digest,
         verified_candidate,
     },
     evidence::Diagnostic,
@@ -55,7 +55,7 @@ impl Candidate {
         &self.covered[&format!("{}/suite.json", suite_dir(&self.staged.id))].bytes
     }
 
-    fn prepare(&self, root: &Path, policy: &Policy) -> Result<Resolved, Diagnostic> {
+    fn prepare(&self, policy: &Policy) -> Result<Resolved, Diagnostic> {
         if !cfg!(target_os = "linux") {
             return Err(Diagnostic::PlatformUnavailable);
         }
@@ -68,9 +68,7 @@ impl Candidate {
         {
             return Err(Diagnostic::UnsupportedCandidate);
         }
-        let inputs = Inputs::candidate(root, &destination, &self.tree);
         let suite = verified_candidate(
-            &inputs,
             self.manifest(),
             &self.staged.id,
             &self.staged.approval.binding,
@@ -119,7 +117,7 @@ pub fn verify(root: &Path, id: &str, policy: &Path) -> PlanResult<Output> {
         policy
             .as_ref()
             .map_err(|e| *e)
-            .and_then(|policy| candidate.prepare(&root, policy)),
+            .and_then(|policy| candidate.prepare(policy)),
         || candidate.current(&root) && policy.as_ref().is_ok_and(Policy::current),
     )?;
     if let Ok(policy) = policy {

@@ -75,7 +75,7 @@ fn provenance_distinguishes_clean_dirty_and_detached_checkouts() {
 #[cfg(target_os = "linux")]
 mod execute_reports {
     use super::*;
-    use matato_testing::contract::{Cleanup, ScenarioResult, Status, VERSION};
+    use matato_testing::contract::{Cleanup, Status};
     use matato_testing::evidence::*;
     use report::{BindingLabel, RunSummary, SuiteRow};
     use std::{
@@ -131,18 +131,15 @@ mod execute_reports {
             row.cleanup = Cleanup::NotRequired;
             row.diagnostic = Some(Diagnostic::FixtureUnavailable);
         } else {
-            let ignored = ScenarioResult {
-                version: VERSION,
-                scenario_id: "order.placed".into(),
-                status: verdict,
-                detail: Some("\x1b[31m<script>synthetic-secret</script>".into()),
-                failing_step: (verdict == Status::Fail)
-                    .then(|| "[secret](https://example.invalid)".into()),
+            row.scenarios.push(SafeScenarioResult {
+                id: SafeLabel::id("order.placed"),
+                status: verdict.into(),
+                elapsed: None,
+                detail: Some(SafeValue::unknown(Some("synthetic-secret"))),
+                failing_step: (verdict == Status::Fail).then(|| SafeLabel::id("create-order")),
                 expected: None,
                 actual: None,
-            };
-            row.scenarios
-                .push(SafeScenarioResult::from_verified_recipe(&ignored, None));
+            });
             let mut observed = step(
                 "create-order",
                 verdict.into(),
@@ -317,7 +314,7 @@ mod execute_reports {
         let mut failing = step(
             "verify-rejection",
             StepStatus::Fail,
-            StepPayload::RecipeReported,
+            StepPayload::None(MissingReason::NotApplicable),
         );
         failing.detail = Some(SafeValue::Diagnostic(Diagnostic::AssertionMismatch));
         evidence.record(failing);

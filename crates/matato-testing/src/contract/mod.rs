@@ -6,7 +6,6 @@ pub mod interactive;
 mod load;
 mod result;
 pub(crate) mod review;
-mod version;
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,25 +22,10 @@ pub(crate) use load::{
     verified_candidate,
 };
 pub use load::{Bindings, Resolved};
-pub use result::{Cleanup, Revision, ScenarioResult, Status};
+pub use result::{Cleanup, Revision, Status};
 
-pub use version::VERSION;
 pub const MAX_TIMEOUT_MS: u64 = 300_000;
 pub(crate) const UNUSED_BINDING: &str = "unused binding option for selected suite";
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Project {
-    pub version: u32,
-    pub profiles: Vec<NamedProfile>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NamedProfile {
-    pub id: String,
-    pub runtime: RuntimeProfile,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -54,20 +38,6 @@ pub enum RuntimeProfile {
     },
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Suite {
-    pub id: String,
-    pub scenarios: Vec<Scenario>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Scenario {
-    pub id: String,
-    pub replay: CommandSpec,
-}
-
 // Wire paths are relative. load returns these paths canonicalized.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,14 +46,6 @@ pub struct CommandSpec {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub timeout_ms: u64,
-}
-
-#[derive(Debug)]
-pub struct LoadedSuite {
-    pub root: PathBuf,
-    pub profile_id: String,
-    pub profile: RuntimeProfile,
-    pub suite: Suite,
 }
 
 pub(crate) fn nonce() -> Result<String, &'static str> {
@@ -159,7 +121,7 @@ fn manifest_parts(
     let (direct_http, scenarios) = match (h.kind, h.recipe, h.scenarios) {
         (Kind::Http, None, Some(s)) => (true, s),
         (Kind::InteractiveBrowser | Kind::Browser, None, Some(s)) => (false, s),
-        (Kind::Command | Kind::Http, Some(r), None) if r.id == id => (false, r.scenarios),
+        (Kind::Http, Some(r), None) if r.id == id => (false, r.scenarios),
         _ => return Err("unsupported suite manifest"),
     };
     Ok((direct_http, h.kind, scenarios))
@@ -251,10 +213,6 @@ pub(crate) fn revision_digest(
     field(&approval.revision.to_be_bytes());
     field(approval.plan.as_bytes());
     match &approval.binding {
-        Binding::Command { profile } => {
-            field(b"command");
-            field(profile.as_bytes());
-        }
         Binding::Http { url } => {
             field(b"http");
             field(url.as_bytes());
