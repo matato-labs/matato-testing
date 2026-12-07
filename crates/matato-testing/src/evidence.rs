@@ -410,6 +410,7 @@ pub use crate::report::{ReportError, new_run_id};
 pub struct Evidence {
     pub(crate) run_id: String,
     dir: Option<storage::RunDir>,
+    screenshot_root: Option<std::path::PathBuf>,
     owner: Arc<()>,
     pub(crate) steps: Vec<StepEvidence>,
     remaining: usize,
@@ -434,10 +435,18 @@ impl Evidence {
         })
     }
 
-    pub(crate) fn transient(run_id: &str) -> Self {
+    pub(crate) fn for_execution(root: &Path, run_id: &str) -> Self {
+        Self {
+            screenshot_root: Some(root.into()),
+            ..Self::transient(run_id)
+        }
+    }
+
+    fn transient(run_id: &str) -> Self {
         Self {
             run_id: run_id.into(),
             dir: None,
+            screenshot_root: None,
             owner: Arc::new(()),
             steps: Vec::new(),
             remaining: TEXT_LIMIT - 16 * 1024,
@@ -448,17 +457,17 @@ impl Evidence {
         }
     }
 
+    fn step_cost(key: &StepKey) -> usize {
+        // Charge owned data, including the duplicate key in a screenshot link.
+        let labels = [&key.suite_id, key.scope.label(), &key.step_id];
+        512 + 2 * labels.iter().map(|s| s.as_str().len()).sum::<usize>()
+    }
+
     pub fn record(&mut self, mut step: StepEvidence) {
         if step.status == StepStatus::NotRun {
             step = StepEvidence::not_run(step.key, step.phase);
         }
-        // Charge owned data (including the duplicate key in a screenshot link).
-        let labels = [
-            &step.key.suite_id,
-            step.key.scope.label(),
-            &step.key.step_id,
-        ];
-        let cost = 512 + 2 * labels.iter().map(|s| s.as_str().len()).sum::<usize>();
+        let cost = Self::step_cost(&step.key);
         if self.omitted == 0 && cost <= self.remaining {
             self.remaining -= cost;
             self.steps.push(step);
@@ -475,33 +484,41 @@ impl Evidence {
     /// The adapter must confirm fixture/viewport safety and mask sensitive content first.
     /// This validates a bounded PNG container; it does not inspect pixels for secrets.
     pub fn screenshot(&mut self, key: &StepKey, sanitized_png: &[u8]) -> Artifact {
-        let Some(dir) = &mut self.dir else {
-            return Artifact::Missing(MissingReason::StorageUnavailable);
-        };
         let len = sanitized_png.len();
         if len > SCREENSHOT_LIMIT
             || self.screenshot_bytes + len > SCREENSHOT_TOTAL
             || self.omitted > 0
+            || Self::step_cost(key) > self.remaining
         {
             return Artifact::Missing(MissingReason::Budget);
         }
         if !png(sanitized_png) {
             return Artifact::Missing(MissingReason::InvalidPng);
         }
-        self.screenshots += 1;
-        let number = self.screenshots;
+        if let Some(root) = self.screenshot_root.take() {
+            self.dir = storage::RunDir::open(&root, &self.run_id).ok();
+        }
+        let Some(dir) = &mut self.dir else {
+            return Artifact::Missing(MissingReason::StorageUnavailable);
+        };
+        let number = self.screenshots + 1;
         if dir
             .attachment(&attachment_name(number), sanitized_png)
             .is_err()
         {
             return Artifact::Missing(MissingReason::StorageUnavailable);
         }
+        self.screenshots = number;
         self.screenshot_bytes += len;
         Artifact::Link(Attachment {
             owner: self.owner.clone(),
             key: key.clone(),
             number,
         })
+    }
+
+    pub(crate) fn has_screenshots(&self) -> bool {
+        self.screenshots != 0
     }
 
     pub(crate) fn link(&self, key: &StepKey, link: &Attachment) -> Option<String> {

@@ -5,7 +5,8 @@ use super::{
 };
 use crate::{
     browser_replay::{
-        CANCELLED, IO_BOUND, Issue, MISMATCH, TRANSPORT, cancelled, closed, gateway::safe_page_url,
+        CANCELLED, IO_BOUND, Issue, MISMATCH, TRANSPORT, cancelled, capture, closed,
+        gateway::safe_page_url,
     },
     contract::{
         browser::{Selector, relative_url},
@@ -13,7 +14,7 @@ use crate::{
     },
     evidence::{
         Artifact, BrowserAction, Diagnostic, Evidence, MissingReason, Phase, SafeScenarioResult,
-        SafeValue, StepEvidence, StepPayload, StepStatus,
+        SafeValue, StepEvidence, StepKey, StepPayload, StepStatus,
     },
 };
 use playwright_rs::{
@@ -34,6 +35,7 @@ use tokio::time::{sleep, timeout};
 pub(super) struct Session {
     target: Arc<Destination>,
     run_id: Option<String>,
+    screenshots: bool,
     traffic: Arc<Traffic>,
     context: Option<BrowserContext>,
     page: Option<Page>,
@@ -43,9 +45,12 @@ pub(super) struct Session {
 
 impl Session {
     pub fn new(target: Arc<Destination>, run_id: Option<&str>) -> Self {
+        let screenshots = run_id.is_some()
+            || std::env::var_os("MATATO_BROWSER_SCREENSHOTS").is_some_and(|value| value == "1");
         Self {
             target,
             run_id: run_id.map(str::to_owned),
+            screenshots,
             traffic: Arc::default(),
             context: None,
             page: None,
@@ -134,6 +139,7 @@ impl Session {
             }
             let start = Instant::now();
             let outcome = self.step(browser, step).await;
+            let elapsed = start.elapsed();
             if let Err((status, issue)) = outcome {
                 self.active.store(false, Relaxed);
                 result = replay.summary(status, Some(issue));
@@ -143,22 +149,53 @@ impl Session {
                     result.actual = Some(SafeValue::Redacted);
                 }
             }
+            let screenshot = self.screenshot(replay, &key, evidence).await;
             evidence.record(StepEvidence {
                 key,
                 phase: Phase::Replay,
-                elapsed: Some(start.elapsed()),
+                elapsed: Some(elapsed),
                 status: result.status,
                 detail: result.detail,
                 expected: result.expected,
                 actual: result.actual,
                 payload: StepPayload::Browser {
                     action: action_label(&step.action),
-                    screenshot: Artifact::Missing(MissingReason::NotApplicable),
+                    screenshot,
                 },
             });
         }
         result.elapsed = Some(start.elapsed());
         result
+    }
+
+    async fn screenshot(
+        &self,
+        replay: &Replay<'_>,
+        key: &StepKey,
+        evidence: &mut Evidence,
+    ) -> Artifact {
+        if !self.screenshots {
+            return Artifact::Missing(MissingReason::NotApplicable);
+        }
+        let Some(page) = &self.page else {
+            return Artifact::Missing(MissingReason::NotAttempted);
+        };
+        let origin = self.target.origin();
+        let reviewed = || {
+            self.issue().is_none()
+                && safe_page_url(origin, &page.url()).is_some_and(|url| {
+                    self.target.allows_read(&url)
+                        && replay.scenario.steps.iter().any(|step| match &step.action {
+                            Action::Navigate { path }
+                            | Action::FreshContext { path }
+                            | Action::AssertUrl { path } => {
+                                relative_url(origin, path).as_ref() == Some(&url)
+                            }
+                            _ => false,
+                        })
+                })
+        };
+        capture(page, reviewed, key, evidence).await
     }
 
     async fn step(&mut self, browser: &Browser, step: &Step) -> Result<(), Issue> {

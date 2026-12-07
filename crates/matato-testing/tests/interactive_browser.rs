@@ -29,7 +29,8 @@ fn cli(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_matato-testing"));
     command
         .current_dir(root)
-        .env_remove("MATATO_INTERACTIVE_FIXTURE_POLICY");
+        .env_remove("MATATO_INTERACTIVE_FIXTURE_POLICY")
+        .env_remove("MATATO_BROWSER_SCREENSHOTS");
     command
 }
 
@@ -301,9 +302,13 @@ mod native {
             json!({"id":"selected-url","action":"assert_url","path":"/saved/row-1?view=saved"}),
         ]);
         save(root, &suite);
-        let execute = |code| {
+        let execute = |code, screenshots| {
+            let mut command = cli(root);
+            if screenshots {
+                command.env("MATATO_BROWSER_SCREENSHOTS", "1");
+            }
             result(
-                cli(root)
+                command
                     .args([
                         "execute",
                         "--id",
@@ -317,7 +322,8 @@ mod native {
                 code,
             )
         };
-        let report = execute(0);
+        let report = execute(0, false);
+        assert!(!root.join(".matato-testing/results/runs").exists());
         assert!(
             report.contains("persisted-value (replay): pass"),
             "{report}"
@@ -337,7 +343,9 @@ mod native {
         steps[8]["text"] = json!("wrong");
         steps[8]["timeout_ms"] = json!(500);
         save(root, &suite);
-        assert!(execute(1).contains("assertion mismatch"));
+        let report = execute(1, true);
+        assert!(report.contains("assertion mismatch"));
+        assert!(report.contains("Screenshot report: "), "{report}");
         let row: Value =
             serde_json::from_slice(&fs::read(root.join("owned-existing/row.json")).unwrap())
                 .unwrap();
@@ -352,7 +360,7 @@ mod native {
             {"id":"still-home","action":"assert_url","path":"/"},
         ]);
         save(root, &suite);
-        assert!(execute(2).contains("outside the bound origin"));
+        assert!(execute(2, false).contains("outside the bound origin"));
         assert_eq!(
             other.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
@@ -368,14 +376,39 @@ mod native {
     fn replays_crud_twice_with_clean_ownership() {
         let project = Project::new();
         project.policy("stop");
-        save(project.dir.path(), &manifest());
+        let suite = manifest();
+        save(project.dir.path(), &suite);
         let crud: &[&str] = &["START", "POST", "PATCH", "DELETE", "STOP"];
+        let runs = project.dir.path().join(".matato-testing/results/runs");
         for _ in 0..2 {
             let report = project.execute(SCENARIO, 0);
             assert!(report.contains("fresh-storage (replay): pass"), "{report}");
             let latest: Value = serde_json::from_str(&project.latest()).unwrap();
             assert_eq!(latest["suites"][0]["cleanup"], "passed");
+            let dir = runs.join(latest["run_id"].as_str().unwrap());
+            let path = dir.join("report.md");
+            assert!(report.contains(&format!("Screenshot report: {path:?}")));
+            let markdown = fs::read_to_string(path).unwrap();
+            for (index, step) in suite["scenarios"][0]["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+            {
+                let filename = format!("screenshot-{:06}.png", index + 1);
+                let png = fs::read(dir.join(&filename)).unwrap();
+                assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+                let step = step["id"].as_str().unwrap();
+                assert!(
+                    markdown.lines().any(|line| {
+                        line.contains(&format!("Step {step} (replay): pass"))
+                            && line.contains(&format!("[{filename}]({filename})"))
+                    }),
+                    "missing screenshot for {step}"
+                );
+            }
         }
+        assert_eq!(fs::read_dir(runs).unwrap().count(), 2);
         project.audit(&[crud, crud]);
     }
 
@@ -387,7 +420,7 @@ mod native {
         let mut suite = manifest();
         let create_only: &[&str] = &["START", "POST", "STOP"];
         let steps = suite["scenarios"][0]["steps"].as_array_mut().unwrap();
-        steps.truncate(9);
+        steps.truncate(10);
         steps[8]["text"] = json!("Wrong assertion");
         steps[8]["timeout_ms"] = json!(500);
         save(project.dir.path(), &suite);
@@ -396,6 +429,21 @@ mod native {
             report.contains("assertion mismatch") && report.contains(".stop (cleanup): pass"),
             "{report}"
         );
+        let latest: Value = serde_json::from_str(&project.latest()).unwrap();
+        let dir = project
+            .dir
+            .path()
+            .join(".matato-testing/results/runs")
+            .join(latest["run_id"].as_str().unwrap());
+        let markdown = fs::read_to_string(dir.join("report.md")).unwrap();
+        assert!(
+            markdown
+                .lines()
+                .any(|line| line.contains("Step created (replay): fail")
+                    && line.contains("(screenshot-000009.png)"))
+        );
+        assert!(dir.join("screenshot-000009.png").is_file());
+        assert!(!dir.join("screenshot-000010.png").exists());
         project.audit(&[create_only]);
 
         let steps = suite["scenarios"][0]["steps"].as_array_mut().unwrap();

@@ -162,16 +162,20 @@ pub fn terminal_run(run: &RunSummary, evidence: Option<&Evidence>) -> String {
 
 /// Pass the result of `finish` (or the open error). Never look up a previous report.
 pub fn terminal_report(result: Result<&Path, &ReportError>) -> String {
+    terminal_path("Report", result)
+}
+
+pub(crate) fn terminal_path(label: &str, result: Result<&Path, &ReportError>) -> String {
     match result {
         Ok(path) => {
             let path = format!("{path:?}");
             if path.len() > 4096 {
-                "Report saved (display path truncated)\n".into()
+                format!("{label} saved (display path truncated)\n")
             } else {
-                format!("Report: {path}\n")
+                format!("{label}: {path}\n")
             }
         }
-        Err(error) => format!("Report error: {error}; no fresh report path\n"),
+        Err(error) => format!("{label} error: {error}; no fresh report path\n"),
     }
 }
 

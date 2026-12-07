@@ -387,7 +387,7 @@ fn run_report(
 ) -> Result<Output, &'static str> {
     let started = Instant::now();
     let mut evidence = match kind {
-        ReportKind::Latest { .. } => Evidence::transient(run_id),
+        ReportKind::Latest { .. } => Evidence::for_execution(root, run_id),
         ReportKind::Verification => Evidence::open(root, run_id)
             .map_err(|_| "could not create a fresh report directory; no replay attempted")?,
     };
@@ -410,10 +410,23 @@ fn run_report(
     } else {
         report::terminal_overview(&run, Some(&evidence))
     };
-    let saved = match kind {
-        ReportKind::Latest { .. } => report::finish_latest(root, &run, &evidence),
-        ReportKind::Verification => report::finish(evidence, &run),
+    let (saved, screenshots) = match kind {
+        ReportKind::Latest { .. } => {
+            let saved = report::finish_latest(root, &run, &evidence);
+            let screenshots = evidence
+                .has_screenshots()
+                .then(|| report::finish(evidence, &run));
+            (saved, screenshots)
+        }
+        ReportKind::Verification => (report::finish(evidence, &run), None),
     };
+    let mut report = report::terminal_report(saved.as_deref());
+    if let Some(screenshots) = screenshots {
+        report.push_str(&report::terminal_path(
+            "Screenshot report",
+            screenshots.as_deref(),
+        ));
+    }
     let code = if saved.is_err() || run.runner_error.is_some() {
         3
     } else {
@@ -422,7 +435,7 @@ fn run_report(
     Ok(Output {
         code,
         summary,
-        report: report::terminal_report(saved.as_deref()),
+        report,
     })
 }
 
