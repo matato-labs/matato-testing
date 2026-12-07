@@ -601,7 +601,7 @@ async fn capture(
     if runtime::is_cancelled() {
         return Artifact::Missing(MissingReason::NotAttempted);
     }
-    if !reviewed() {
+    if page.is_closed() || !reviewed() {
         return Artifact::Missing(MissingReason::UnsafeContent);
     }
     let options = ScreenshotOptions::builder()
@@ -611,7 +611,7 @@ async fn capture(
         )])
         .build();
     match timeout(IO_BOUND, page.screenshot(options)).await {
-        Ok(Ok(png)) if reviewed() => evidence.screenshot(key, &png),
+        Ok(Ok(png)) if !page.is_closed() && reviewed() => evidence.screenshot(key, &png),
         Ok(Ok(_)) => Artifact::Missing(MissingReason::UnsafeContent),
         _ => Artifact::Missing(MissingReason::CaptureFailed),
     }

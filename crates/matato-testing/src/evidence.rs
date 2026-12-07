@@ -410,6 +410,7 @@ pub use crate::report::{ReportError, new_run_id};
 pub struct Evidence {
     pub(crate) run_id: String,
     dir: Option<storage::RunDir>,
+    screenshot_root: Option<std::path::PathBuf>,
     owner: Arc<()>,
     pub(crate) steps: Vec<StepEvidence>,
     remaining: usize,
@@ -434,10 +435,18 @@ impl Evidence {
         })
     }
 
-    pub(crate) fn transient(run_id: &str) -> Self {
+    pub(crate) fn for_execution(root: &Path, run_id: &str) -> Self {
+        Self {
+            screenshot_root: Some(root.into()),
+            ..Self::transient(run_id)
+        }
+    }
+
+    fn transient(run_id: &str) -> Self {
         Self {
             run_id: run_id.into(),
             dir: None,
+            screenshot_root: None,
             owner: Arc::new(()),
             steps: Vec::new(),
             remaining: TEXT_LIMIT - 16 * 1024,
@@ -475,9 +484,6 @@ impl Evidence {
     /// The adapter must confirm fixture/viewport safety and mask sensitive content first.
     /// This validates a bounded PNG container; it does not inspect pixels for secrets.
     pub fn screenshot(&mut self, key: &StepKey, sanitized_png: &[u8]) -> Artifact {
-        let Some(dir) = &mut self.dir else {
-            return Artifact::Missing(MissingReason::StorageUnavailable);
-        };
         let len = sanitized_png.len();
         if len > SCREENSHOT_LIMIT
             || self.screenshot_bytes + len > SCREENSHOT_TOTAL
@@ -488,20 +494,30 @@ impl Evidence {
         if !png(sanitized_png) {
             return Artifact::Missing(MissingReason::InvalidPng);
         }
-        self.screenshots += 1;
-        let number = self.screenshots;
+        if let Some(root) = self.screenshot_root.take() {
+            self.dir = storage::RunDir::open(&root, &self.run_id).ok();
+        }
+        let Some(dir) = &mut self.dir else {
+            return Artifact::Missing(MissingReason::StorageUnavailable);
+        };
+        let number = self.screenshots + 1;
         if dir
             .attachment(&attachment_name(number), sanitized_png)
             .is_err()
         {
             return Artifact::Missing(MissingReason::StorageUnavailable);
         }
+        self.screenshots = number;
         self.screenshot_bytes += len;
         Artifact::Link(Attachment {
             owner: self.owner.clone(),
             key: key.clone(),
             number,
         })
+    }
+
+    pub(crate) fn has_screenshots(&self) -> bool {
+        self.screenshots != 0
     }
 
     pub(crate) fn link(&self, key: &StepKey, link: &Attachment) -> Option<String> {

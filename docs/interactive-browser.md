@@ -29,6 +29,14 @@ matato-testing execute --id bot-settings --origin http://localhost:18765 --verbo
 
 The runner uses the supplied origin and does not start, stop, or reset the app. It requires the same [browser provision](cli.md#browser-adapter) as managed fixtures, but no fixture policy. Run only trusted suites against instances you control. The app can make real writes on that origin, including requests it starts automatically. Use test data and declare UI actions that remove what the suite creates. If a failure stops replay before those steps, the data can remain.
 
+Screenshots are off by default for an existing instance. If the suite displays only synthetic data, set `MATATO_BROWSER_SCREENSHOTS=1` for the run:
+
+```sh
+MATATO_BROWSER_SCREENSHOTS=1 matato-testing execute --id bot-settings --origin http://localhost:18765
+```
+
+Open the printed `Screenshot report` for links to the numbered images. See [Reports](cli.md#reports) for storage and retention.
+
 Direct replay uses the same isolated Chromium and bounded HTTP gateway as managed replay. It allows up to 128 requests or socket attempts, with same-origin GET and POST, PUT, PATCH or DELETE requests. Reads can use query strings; writes cannot. Redirects, credentials, cookies, downloads, popups and upstream WebSocket traffic are not supported. Same-origin sockets close locally, so this mode does not test live updates. Do not use it to test login or authenticated sessions.
 
 ## Use a managed fixture
@@ -54,7 +62,7 @@ Each step has an `id`, `action`, optional `description`, and optional `timeout_m
 
 Use `{ "role": "button", "name": "Save" }` or `{ "test_id": "widget-name" }`. Role names are exact accessible names. Use literal paths relative to the fixture origin (for example, `/widgets?view=saved`). Query strings use unencoded `key=value` pairs in the exact order expected, with no duplicate keys. Do not use fragments, encoding, or patterns in a step. Wait for a meaningful completion state before asserting absence or changing contexts. Only read-only assertions poll for a result. The runner sends each interaction once; Playwright may wait for actionability before dispatch. Context creation and teardown have separate infrastructure bounds.
 
-Use text, selectors, and values from synthetic fixtures only. `describe` shows action names and any descriptions, not inputs or expected values. Do not copy sensitive data into IDs or descriptions. Replay does not save screenshots, request bodies, DOM values, or raw Playwright errors.
+Use text, selectors, and values from synthetic fixtures only. `describe` shows action names and any descriptions, not inputs or expected values. Do not copy sensitive data into IDs or descriptions. Replay does not save request bodies, DOM values as text, or raw Playwright errors. Managed fixtures capture [step screenshots](cli.md#browser-adapter) by default.
 
 ## Operator fixture policy
 

@@ -24,4 +24,5 @@ disable-model-invocation: true
 ## Execute
 
 1. Only on explicit request, run `matato-testing execute --id <id>` from the project directory containing `.matato-testing/` with its [required binding](../../docs/cli.md#execute). For direct HTTP or WebSocket, pass the confirmed app origin with `--origin`. Use `--auth-origin` only for a separately confirmed endpoint login service. For an explicit bulk request, use `--all` instead of `--id <id>`. Bulk replay runs eligible suites sequentially and excludes interactive browser suites. Use trusted suites. Do not replan, edit, or retry.
-2. Report the verdict and the `latest.json` path if the CLI saved the current result. Do not use an older snapshot after a save failure.
+2. For browser replay against an existing instance, set `MATATO_BROWSER_SCREENSHOTS=1` only if you confirmed that the app displays synthetic data. Managed fixtures capture step screenshots by default.
+3. Report the verdict and the `latest.json` path if the CLI saved the current result. Include the `Screenshot report` path if the CLI printed one. Leave the numbered PNG files in the run folder for the user to review and delete. Do not use an older report after a save failure.

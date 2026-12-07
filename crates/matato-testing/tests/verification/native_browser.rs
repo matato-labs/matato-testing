@@ -101,10 +101,17 @@ fn browser_staged_and_saved_replay_use_operator_scope_and_application_state_evid
             "--verbose",
         ])
     };
-    let (_, report) = read_report(execute(), 0);
+    let (latest, report) = read_report(execute(), 0);
     assert!(report.contains("fixture-cleanup (cleanup): pass"));
+    let latest: Value = serde_json::from_slice(&fs::read(latest).unwrap()).unwrap();
+    let run_id = latest["run_id"].as_str().unwrap();
+    let dir = project.path(".matato-testing/results/runs").join(run_id);
+    assert!(report.contains(&format!("Screenshot report: {:?}", dir.join("report.md"))));
+    assert!(dir.join("screenshot-000001.png").is_file());
+    assert!(dir.join("screenshot-000002.png").is_file());
     let (_, report) = read_report(execute(), 2);
     assert!(report.contains("Scenario widget: blocked"));
+    assert!(!report.contains("Screenshot report:"));
     assert!(report.contains("fixture-cleanup (cleanup): pass"));
     server.join().unwrap();
 }

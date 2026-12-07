@@ -124,6 +124,8 @@ An origin contains a scheme, host, and optional port, not an API prefix. Put the
 
 `execute` prints the suite ID, scenario ID, result, and elapsed time to stderr as each scenario finishes. The final summary on stdout shows the scenario table in report order and the first issue, if any. Add `--verbose` to `execute` for the step trace. Each run replaces `.matato-testing/results/latest.json` with a redacted snapshot of its verdict, scenarios, and optional Git provenance. Missing Git metadata does not block execution or change its exit code; unavailable revisions are `null`. A partial run replaces the previous snapshot, too. The snapshot does not contain step traces, screenshots, baselines, or regression history. If saving fails, use the terminal result, not an earlier snapshot. HTTP replay and JSON result saving work on Linux and macOS. Rust library verification still writes a separate Markdown report.
 
+When a browser run saves screenshots, the CLI prints a `Screenshot report` path under `.matato-testing/results/runs/<run-id>/`. Open `report.md` to match each image to its step. The PNG files are in the same folder and sort in capture order (`screenshot-000001.png`, `screenshot-000002.png`, and so on). Each run starts at `000001`. The runner keeps previous folders. Delete them manually when you no longer need them, and keep `.matato-testing/results/` out of Git.
+
 | Exit | Result |
 | --- | --- |
 | `0` | Pass |
@@ -142,3 +144,5 @@ For verified read-only browser suites, set `kind: "browser"`, `id`, `origin`, `f
 Each step has `id`, `action`, and optional `timeout_ms` (1–300000; default 5000). Use `navigate` or `assert_url` with `path`, `assert_visible` with `selector`, or `assert_text` with `selector` and exact `text`. Selectors use `{test_id}` or `{role, name}` and must match once.
 
 Browser replay allows only same-origin bodyless GET on allowed paths. JavaScript, service workers, downloads, redirects, and popups are disabled. Replay does not reset app data.
+
+Verified browser suites and managed interactive fixtures capture one viewport screenshot after each executed action or assertion, including failed steps when safe. Existing instances require [explicit opt-in](interactive-browser.md#use-an-existing-instance). Capture is limited to declared navigation or URL assertion paths on the bound origin. The runner masks form fields, editable elements, and elements marked `data-sensitive`. Masking does not remove all sensitive content. Use only synthetic data. Skipped steps have no screenshot. Unsafe pages, capture errors, and evidence limits (2 MiB per image, 16 MiB per run) can also prevent capture without changing the test verdict.
