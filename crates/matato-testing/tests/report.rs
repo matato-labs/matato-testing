@@ -90,6 +90,17 @@ mod execute_reports {
         3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ];
 
+    // The screenshot budget test on main still uses the old recipe payload as a
+    // placeholder. Keep that name local to these tests, not in the evidence API.
+    trait PlaceholderPayload {
+        #[allow(non_upper_case_globals)]
+        const RecipeReported: Self;
+    }
+
+    impl PlaceholderPayload for StepPayload {
+        const RecipeReported: Self = Self::None(MissingReason::NotApplicable);
+    }
+
     fn summary(id: &str, verdict: Status) -> RunSummary {
         RunSummary {
             run_id: SafeLabel::id(id),
@@ -314,7 +325,7 @@ mod execute_reports {
         let mut failing = step(
             "verify-rejection",
             StepStatus::Fail,
-            StepPayload::None(MissingReason::NotApplicable),
+            StepPayload::RecipeReported,
         );
         failing.detail = Some(SafeValue::Diagnostic(Diagnostic::AssertionMismatch));
         evidence.record(failing);

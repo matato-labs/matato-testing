@@ -57,6 +57,11 @@ fn managed(root: &Path, start: &str, readiness: &str, stop: &str) -> RuntimeProf
     }
 }
 
+fn open_evidence(root: &Path) -> Evidence {
+    let run_id = crate::evidence::new_run_id().unwrap();
+    Evidence::open(root, &run_id).unwrap()
+}
+
 fn stopped_once(root: &Path) {
     assert!(!root.join("owned-test-run").exists());
     assert_eq!(
@@ -72,7 +77,7 @@ fn teardown_removes_only_the_owned_browser_fixture() {
     let other = root.path().join("owned-other-run");
     fs::write(&other, b"unrelated").unwrap();
     let mut runtime = Fixture::new(&profile, RUN, "browser", "checkout");
-    let mut evidence = Evidence::transient(RUN);
+    let mut evidence = open_evidence(root.path());
     runtime.prepare(&mut evidence).unwrap();
     assert_eq!(
         fs::read_to_string(root.path().join("owned-test-run")).unwrap(),
@@ -89,7 +94,7 @@ fn readiness_timeout_is_infrastructure_failure_and_still_stops() {
     let root = fixture();
     let profile = managed(root.path(), "start", "hang", "stop");
     let mut runtime = Fixture::new(&profile, RUN, "browser", "checkout");
-    let mut evidence = Evidence::transient(RUN);
+    let mut evidence = open_evidence(root.path());
     let began = Instant::now();
     let error = runtime.prepare(&mut evidence).unwrap_err();
     assert_eq!(error, Diagnostic::SetupFailed);
@@ -103,7 +108,7 @@ fn failed_start_stops_once_even_if_it_partly_started() {
     let root = fixture();
     let profile = managed(root.path(), "partial-start", "hang", "stop");
     let mut runtime = Fixture::new(&profile, RUN, "browser", "checkout");
-    let mut evidence = Evidence::transient(RUN);
+    let mut evidence = open_evidence(root.path());
     let error = runtime.prepare(&mut evidence).unwrap_err();
     assert_eq!(error, Diagnostic::SetupFailed);
     assert!(root.path().join("owned-test-run").exists());
@@ -121,7 +126,7 @@ fn spawn_failure_after_acquiring_ownership_still_attempts_stop() {
     fs::write(&start.program, b"not an executable format").unwrap();
     fs::set_permissions(&start.program, fs::Permissions::from_mode(0o700)).unwrap();
     let mut runtime = Fixture::new(&profile, RUN, "browser", "checkout");
-    let mut evidence = Evidence::transient(RUN);
+    let mut evidence = open_evidence(root.path());
     let error = runtime.prepare(&mut evidence).unwrap_err();
     assert_eq!(error, Diagnostic::SetupFailed);
     runtime.finish(&mut evidence).unwrap();
@@ -133,7 +138,7 @@ fn stop_timeout_is_reported_and_stop_is_not_retried() {
     let root = fixture();
     let profile = managed(root.path(), "start", "ready", "slow-stop");
     let mut runtime = Fixture::new(&profile, RUN, "browser", "checkout");
-    let mut evidence = Evidence::transient(RUN);
+    let mut evidence = open_evidence(root.path());
     runtime.prepare(&mut evidence).unwrap();
     let began = Instant::now();
     let error = runtime.finish(&mut evidence).unwrap_err();
@@ -147,7 +152,7 @@ fn descendant_holding_stdout_cannot_delay_return_or_keep_running() {
     let root = fixture();
     let profile = managed(root.path(), "start", "hold-stdout", "stop");
     let mut runtime = Fixture::new(&profile, RUN, "browser", "checkout");
-    let mut evidence = Evidence::transient(RUN);
+    let mut evidence = open_evidence(root.path());
     let began = Instant::now();
     assert_eq!(runtime.prepare(&mut evidence), Err(Diagnostic::SetupFailed));
     runtime.finish(&mut evidence).unwrap();
@@ -191,7 +196,7 @@ fn sigint_cancels_readiness_and_holds_the_lease_through_teardown() {
     }
     let competing_profile = managed(root.path(), "start", "ready", "stop");
     let mut competing = Fixture::new(&competing_profile, "competitor", "browser", "checkout");
-    let mut evidence = Evidence::transient("competitor");
+    let mut evidence = open_evidence(root.path());
     let rejection = competing.prepare(&mut evidence);
     let competing_finish = competing.finish(&mut evidence);
     // SAFETY: the worker is our own child and has not been reaped.
@@ -228,7 +233,7 @@ fn ctrl_c_worker() {
     let RuntimeProfile::Managed { readiness, .. } = &mut profile;
     readiness.timeout_ms = 5000;
     let mut runtime = Fixture::new(&profile, RUN, "browser", "checkout");
-    let mut evidence = Evidence::transient(RUN);
+    let mut evidence = open_evidence(&root);
     assert_eq!(runtime.prepare(&mut evidence), Err(Diagnostic::Cancelled));
     runtime.finish(&mut evidence).unwrap();
     assert!(is_cancelled());
