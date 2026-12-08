@@ -1,8 +1,8 @@
 //! CLI-independent draft staging and verify-before-publish.
 
 use crate::contract::{
-    Approval, Binding, CoveredFile, Inputs, Kind, check_candidate_tree, covered_files, is_hex_id,
-    nonce, normalized, project_root, revision_digest, suite_dir, validate_candidate, validate_id,
+    Approval, Binding, CoveredFile, Inputs, check_candidate_tree, covered_files, is_hex_id, nonce,
+    normalized, project_root, revision_digest, suite_dir, validate_candidate, validate_id,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -135,7 +135,7 @@ fn write_staged(root: &Path, dir: &Path, draft: Draft, retry: Option<String>) ->
         reference: String::new(),
         fixture_policy: None,
     };
-    let covered = draft_material(&inputs, &draft.id, &approval)?;
+    let covered = covered_files(&inputs, &draft.id, &approval.files)?;
     approval.digest = revision_digest(&draft.id, &approval, &covered);
     let metadata = serde_json::to_vec(&Staged {
         id: draft.id,
@@ -189,24 +189,6 @@ fn read_staged(root: &Path, id: &str) -> PlanResult<(Staged, PathBuf)> {
     Ok((staged, tree))
 }
 
-fn draft_material(
-    inputs: &Inputs<'_>,
-    id: &str,
-    approval: &Approval,
-) -> PlanResult<BTreeMap<String, CoveredFile>> {
-    let covered = covered_files(inputs, id, &approval.files)?;
-    if approval.binding.kind() == Kind::Command {
-        let name = format!("{}/plan.md", suite_dir(id));
-        if covered
-            .get(&name)
-            .is_none_or(|file| file.bytes != approval.plan.as_bytes())
-        {
-            return Err("command plan.md must match the reviewed plan");
-        }
-    }
-    Ok(covered)
-}
-
 fn recheck(root: &Path, tree: &Path, staged: &Staged) -> PlanResult<BTreeMap<String, CoveredFile>> {
     let destination = suite_dir(&staged.id);
     let inputs = Inputs::candidate(root, &destination, tree);
@@ -215,7 +197,7 @@ fn recheck(root: &Path, tree: &Path, staged: &Staged) -> PlanResult<BTreeMap<Str
         return Err("staged draft no longer covers required inputs");
     }
     check_candidate_tree(tree, &destination, &staged.approval.files, None)?;
-    let files = draft_material(&inputs, &staged.id, &staged.approval)?;
+    let files = covered_files(&inputs, &staged.id, &staged.approval.files)?;
     if revision_digest(&staged.id, &staged.approval, &files) != staged.approval.digest {
         return Err("draft or referenced files changed; stage a new draft");
     }

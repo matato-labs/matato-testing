@@ -18,8 +18,6 @@ const DRAFTS: &str = ".matato-testing/drafts";
 
 #[path = "verification/auth.rs"]
 mod auth;
-#[path = "verification/command.rs"]
-mod command;
 #[path = "verification/direct_http.rs"]
 mod direct_http;
 #[cfg(feature = "browser")]
@@ -323,8 +321,6 @@ fn versioned_and_untyped_manifests_do_not_reach_replay_or_stage() {
         .as_str()
         .unwrap();
     let old_recipe = serde_json::from_str::<Value>(old).unwrap()["recipe"].to_string();
-    let old_command = r#"{"version":1,"id":"widget-check","scenarios":[{"id":"check",
-        "replay":{"program":"fixture/check","args":[],"cwd":".","timeout_ms":1000}}]}"#;
     let old_browser = json!({"version":3,"id":"widget-check","kind":"browser",
     "origin":project.url,"fixture":"shop","fixture_check_path":"/state","scenarios":[
         {"id":"home","steps":[{"id":"open","action":"navigate","path":"/"}]}
@@ -334,7 +330,6 @@ fn versioned_and_untyped_manifests_do_not_reach_replay_or_stage() {
         (old, vec!["--url", &project.url]),
         (nested, vec!["--url", &project.url]),
         (&old_recipe, vec!["--url", &project.url]),
-        (old_command, vec!["--profile", "managed"]),
         (
             &old_browser,
             vec!["--url", &project.url, "--fixture", "shop"],

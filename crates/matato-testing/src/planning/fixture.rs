@@ -14,8 +14,6 @@ use std::{
 use ureq::http::Method;
 use url::{Host, Url};
 
-mod command;
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HttpPolicy {
@@ -46,7 +44,6 @@ struct BrowserFixture {
 enum Fixture {
     Http(HttpPolicy),
     Browser(BrowserFixture),
-    Command(command::CommandPolicy),
 }
 
 pub(super) struct Policy {
@@ -85,8 +82,8 @@ impl Policy {
         suite: &Resolved,
         covered: &BTreeMap<String, CoveredFile>,
     ) -> PlanResult<()> {
-        if !matches!(suite, Resolved::Command(_)) && covered.values().any(|file| file.executable) {
-            return Err("only pinned command entrypoints may be executable");
+        if covered.values().any(|file| file.executable) {
+            return Err("executable files are not allowed");
         }
         match (&self.fixture, suite) {
             (Fixture::Http(policy), Resolved::Http(suite, target)) => {
@@ -124,9 +121,6 @@ impl Policy {
                     return Err("browser fixture, proof path or navigation is out of scope");
                 }
                 Ok(())
-            }
-            (Fixture::Command(policy), Resolved::Command(suite)) => {
-                policy.authorize(binding, suite, covered)
             }
             _ => Err("operator policy does not authorize this adapter"),
         }

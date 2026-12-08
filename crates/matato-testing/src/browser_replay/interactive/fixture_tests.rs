@@ -1,9 +1,5 @@
-#![cfg(target_os = "linux")]
-
-use matato_testing::{
-    contract::{CommandSpec, RuntimeProfile},
-    runtime::{Runtime, execute, install_ctrl_c_handler, is_cancelled},
-};
+use super::*;
+use crate::runtime::install_ctrl_c_handler;
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -18,7 +14,7 @@ const RUN: &str = "test-run";
 
 fn command(root: &Path, action: &str, timeout_ms: u64) -> CommandSpec {
     CommandSpec {
-        program: root.join("command.sh"),
+        program: root.join("lifecycle.sh"),
         args: vec![action.into()],
         cwd: root.into(),
         timeout_ms,
@@ -33,7 +29,7 @@ fn fixture() -> tempfile::TempDir {
         Command::new("cp")
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/tests/fixtures/runtime/command.sh"
+                "/tests/fixtures/browser/lifecycle.sh"
             ))
             .arg(&script)
             .status()
@@ -51,10 +47,19 @@ fn managed(root: &Path, start: &str, readiness: &str, stop: &str) -> RuntimeProf
         readiness: command(
             root,
             readiness,
-            if readiness == "hang" { 150 } else { 2000 },
+            if matches!(readiness, "hang" | "hold-stdout") {
+                150
+            } else {
+                2000
+            },
         ),
         stop: command(root, stop, if stop == "slow-stop" { 150 } else { 2000 }),
     }
+}
+
+fn open_evidence(root: &Path) -> Evidence {
+    let run_id = crate::evidence::new_run_id().unwrap();
+    Evidence::open(root, &run_id).unwrap()
 }
 
 fn stopped_once(root: &Path) {
@@ -66,22 +71,20 @@ fn stopped_once(root: &Path) {
 }
 
 #[test]
-fn scenario_exit_one_is_not_a_supervision_error_and_only_owned_state_is_removed() {
+fn teardown_removes_only_the_owned_browser_fixture() {
     let root = fixture();
     let profile = managed(root.path(), "start", "ready", "stop");
     let other = root.path().join("owned-other-run");
     fs::write(&other, b"unrelated").unwrap();
-    let mut runtime = Runtime::new(&profile, RUN);
-    runtime.prepare().unwrap();
+    let mut runtime = Fixture::new(&profile, RUN, "browser", "checkout");
+    let mut evidence = open_evidence(root.path());
+    runtime.prepare(&mut evidence).unwrap();
     assert_eq!(
         fs::read_to_string(root.path().join("owned-test-run")).unwrap(),
         TARGET
     );
 
-    let output = execute(&command(root.path(), "assertion", 2000), TARGET, RUN).unwrap();
-    assert_eq!(output.exit_code, Some(1));
-    assert_eq!(output.stdout, b"business rejection");
-    runtime.finish().unwrap();
+    runtime.finish(&mut evidence).unwrap();
     stopped_once(root.path());
     assert_eq!(fs::read(other).unwrap(), b"unrelated");
 }
@@ -90,15 +93,13 @@ fn scenario_exit_one_is_not_a_supervision_error_and_only_owned_state_is_removed(
 fn readiness_timeout_is_infrastructure_failure_and_still_stops() {
     let root = fixture();
     let profile = managed(root.path(), "start", "hang", "stop");
-    let mut runtime = Runtime::new(&profile, RUN);
+    let mut runtime = Fixture::new(&profile, RUN, "browser", "checkout");
+    let mut evidence = open_evidence(root.path());
     let began = Instant::now();
-    let error = runtime.prepare().unwrap_err();
-    assert!(
-        error.contains("readiness") && error.contains("timed out"),
-        "{error}"
-    );
+    let error = runtime.prepare(&mut evidence).unwrap_err();
+    assert_eq!(error, Diagnostic::SetupFailed);
     assert!(began.elapsed() < Duration::from_secs(3));
-    runtime.finish().unwrap();
+    runtime.finish(&mut evidence).unwrap();
     stopped_once(root.path());
 }
 
@@ -106,15 +107,13 @@ fn readiness_timeout_is_infrastructure_failure_and_still_stops() {
 fn failed_start_stops_once_even_if_it_partly_started() {
     let root = fixture();
     let profile = managed(root.path(), "partial-start", "hang", "stop");
-    let mut runtime = Runtime::new(&profile, RUN);
-    let error = runtime.prepare().unwrap_err();
-    assert!(
-        error.contains("start") && error.contains("exit code 17"),
-        "{error}"
-    );
+    let mut runtime = Fixture::new(&profile, RUN, "browser", "checkout");
+    let mut evidence = open_evidence(root.path());
+    let error = runtime.prepare(&mut evidence).unwrap_err();
+    assert_eq!(error, Diagnostic::SetupFailed);
     assert!(root.path().join("owned-test-run").exists());
     assert!(!root.path().join("hanging-test-run").exists());
-    runtime.finish().unwrap();
+    runtime.finish(&mut evidence).unwrap();
     stopped_once(root.path());
 }
 
@@ -126,13 +125,11 @@ fn spawn_failure_after_acquiring_ownership_still_attempts_stop() {
     start.program = root.path().join("invalid-executable");
     fs::write(&start.program, b"not an executable format").unwrap();
     fs::set_permissions(&start.program, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut runtime = Runtime::new(&profile, RUN);
-    let error = runtime.prepare().unwrap_err();
-    assert!(
-        error.contains("start") && error.contains("spawn"),
-        "{error}"
-    );
-    runtime.finish().unwrap();
+    let mut runtime = Fixture::new(&profile, RUN, "browser", "checkout");
+    let mut evidence = open_evidence(root.path());
+    let error = runtime.prepare(&mut evidence).unwrap_err();
+    assert_eq!(error, Diagnostic::SetupFailed);
+    runtime.finish(&mut evidence).unwrap();
     stopped_once(root.path());
 }
 
@@ -140,35 +137,26 @@ fn spawn_failure_after_acquiring_ownership_still_attempts_stop() {
 fn stop_timeout_is_reported_and_stop_is_not_retried() {
     let root = fixture();
     let profile = managed(root.path(), "start", "ready", "slow-stop");
-    let mut runtime = Runtime::new(&profile, RUN);
-    runtime.prepare().unwrap();
+    let mut runtime = Fixture::new(&profile, RUN, "browser", "checkout");
+    let mut evidence = open_evidence(root.path());
+    runtime.prepare(&mut evidence).unwrap();
     let began = Instant::now();
-    let error = runtime.finish().unwrap_err();
-    assert!(
-        error.contains("stop") && error.contains("timed out"),
-        "{error}"
-    );
+    let error = runtime.finish(&mut evidence).unwrap_err();
+    assert_eq!(error, Diagnostic::CleanupFailed);
     assert!(began.elapsed() < Duration::from_secs(3));
     stopped_once(root.path());
 }
 
 #[test]
-fn stdout_is_drained_but_only_the_overflow_sentinel_is_kept() {
-    let root = fixture();
-    let mut spec = command(root.path(), "overflow", 2000);
-    spec.args.push("literal argument; $HOME".into());
-    let output = execute(&spec, TARGET, RUN).unwrap();
-    assert_eq!(output.exit_code, Some(0));
-    assert_eq!(output.stdout.len(), 65_537);
-    assert!(output.stdout.starts_with(b"literal argument; $HOME\n"));
-}
-
-#[test]
 fn descendant_holding_stdout_cannot_delay_return_or_keep_running() {
     let root = fixture();
+    let profile = managed(root.path(), "start", "hold-stdout", "stop");
+    let mut runtime = Fixture::new(&profile, RUN, "browser", "checkout");
+    let mut evidence = open_evidence(root.path());
     let began = Instant::now();
-    let error = execute(&command(root.path(), "hold-stdout", 200), TARGET, RUN).unwrap_err();
-    assert!(error.contains("timed out"), "{error}");
+    assert_eq!(runtime.prepare(&mut evidence), Err(Diagnostic::SetupFailed));
+    runtime.finish(&mut evidence).unwrap();
+    stopped_once(root.path());
     assert!(began.elapsed() < Duration::from_secs(3));
     let pid = fs::read_to_string(root.path().join("descendant-test-run")).unwrap();
     let stat = PathBuf::from(format!("/proc/{pid}/stat"));
@@ -187,11 +175,16 @@ fn descendant_holding_stdout_cannot_delay_return_or_keep_running() {
 }
 
 #[test]
-fn sigint_cancels_replay_reaps_the_child_and_stops_while_holding_the_lease() {
+fn sigint_cancels_readiness_and_holds_the_lease_through_teardown() {
     // Keep the process-wide handler and cancellation state out of the test runner.
     let root = fixture();
     let worker = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "ctrl_c_worker", "--ignored", "--nocapture"])
+        .args([
+            "--exact",
+            "browser_replay::interactive::fixture::tests::ctrl_c_worker",
+            "--ignored",
+            "--nocapture",
+        ])
         .env("MATATO_RUNTIME_TEST_ROOT", root.path())
         .stderr(Stdio::piped())
         .spawn()
@@ -202,14 +195,15 @@ fn sigint_cancels_replay_reaps_the_child_and_stops_while_holding_the_lease() {
         thread::sleep(Duration::from_millis(5));
     }
     let competing_profile = managed(root.path(), "start", "ready", "stop");
-    let mut competing = Runtime::new(&competing_profile, "competitor");
-    let rejection = competing.prepare();
-    let competing_finish = competing.finish();
+    let mut competing = Fixture::new(&competing_profile, "competitor", "browser", "checkout");
+    let mut evidence = open_evidence(root.path());
+    let rejection = competing.prepare(&mut evidence);
+    let competing_finish = competing.finish(&mut evidence);
     // SAFETY: the worker is our own child and has not been reaped.
     let signal = unsafe { libc::kill(worker.id() as libc::pid_t, libc::SIGINT) };
     let output = worker.wait_with_output().unwrap();
     assert_eq!(signal, 0);
-    assert!(rejection.unwrap_err().contains("already in use"));
+    assert_eq!(rejection, Err(Diagnostic::SetupFailed));
     competing_finish.unwrap();
     assert!(!root.path().join("stops-competitor").exists());
     assert!(
@@ -217,7 +211,6 @@ fn sigint_cancels_replay_reaps_the_child_and_stops_while_holding_the_lease() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("fixture: waiting for cancellation"));
     let pid = fs::read_to_string(hanging).unwrap();
     assert!(
         !Path::new(&format!("/proc/{pid}")).exists(),
@@ -225,9 +218,9 @@ fn sigint_cancels_replay_reaps_the_child_and_stops_while_holding_the_lease() {
     );
     stopped_once(root.path());
 
-    let mut next = Runtime::new(&competing_profile, "next-run");
-    next.prepare().unwrap();
-    next.finish().unwrap();
+    let mut next = Fixture::new(&competing_profile, "next-run", "browser", "checkout");
+    next.prepare(&mut evidence).unwrap();
+    next.finish(&mut evidence).unwrap();
 }
 
 #[test]
@@ -236,10 +229,12 @@ fn ctrl_c_worker() {
     let root =
         PathBuf::from(std::env::var_os("MATATO_RUNTIME_TEST_ROOT").expect("runtime fixture root"));
     install_ctrl_c_handler().unwrap();
-    let profile = managed(&root, "start", "ready", "stop");
-    let mut runtime = Runtime::new(&profile, RUN);
-    runtime.prepare().unwrap();
-    let error = execute(&command(&root, "hang", 5000), TARGET, RUN).unwrap_err();
-    runtime.finish().unwrap();
-    assert!(is_cancelled() && error.contains("cancelled"), "{error}");
+    let mut profile = managed(&root, "start", "hang", "stop");
+    let RuntimeProfile::Managed { readiness, .. } = &mut profile;
+    readiness.timeout_ms = 5000;
+    let mut runtime = Fixture::new(&profile, RUN, "browser", "checkout");
+    let mut evidence = open_evidence(&root);
+    assert_eq!(runtime.prepare(&mut evidence), Err(Diagnostic::Cancelled));
+    runtime.finish(&mut evidence).unwrap();
+    assert!(is_cancelled());
 }

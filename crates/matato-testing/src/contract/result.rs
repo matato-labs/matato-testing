@@ -1,4 +1,3 @@
-use super::version::check_version;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -16,36 +15,6 @@ impl Status {
             Self::Fail => 1,
             Self::Blocked => 2,
         }
-    }
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ScenarioResult {
-    pub version: u32,
-    pub scenario_id: String,
-    pub status: Status,
-    pub detail: Option<String>,
-    pub failing_step: Option<String>,
-    pub expected: Option<String>,
-    pub actual: Option<String>,
-}
-
-impl ScenarioResult {
-    pub fn validate_for(&self, scenario_id: &str) -> Result<(), String> {
-        check_version("scenario result", self.version)?;
-        if self.scenario_id != scenario_id {
-            return Err(format!("result scenario ID must be {scenario_id:?}"));
-        }
-        if self.status == Status::Blocked
-            && self
-                .detail
-                .as_deref()
-                .is_none_or(|detail| detail.trim().is_empty())
-        {
-            return Err("blocked result requires detail".into());
-        }
-        Ok(())
     }
 }
 

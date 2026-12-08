@@ -1,10 +1,11 @@
 //! Interactive and read-only replay share the native driver and report pipeline.
 mod actions;
+mod fixture;
 mod network;
 mod policy;
 mod target;
 
-use self::{actions::Session, policy::Managed, target::Destination};
+use self::{actions::Session, fixture::Fixture, policy::Managed, target::Destination};
 use super::{CHROMIUM_VERSION, Files, Provision, checked_files, closed, local_process};
 use crate::{
     contract::{
@@ -16,7 +17,7 @@ use crate::{
         Diagnostic, Evidence, MissingReason, Phase, SafeLabel, SafeScenarioResult, SafeValue,
         ScenarioProgress, StepEvidence, StepKey, StepPayload, StepStatus, SuiteOutcome,
     },
-    runtime::{self, Runtime},
+    runtime,
 };
 use std::{env, path::Path, sync::Arc, time::Instant};
 
@@ -158,17 +159,17 @@ impl Runner {
             );
         };
         let suite = &replay.suite.id;
-        let scenario = Some(replay.scenario.id.as_str());
-        let mut fixture = Runtime::new(&managed.policy.runtime, &run_id);
+        let mut fixture =
+            Fixture::new(&managed.policy.runtime, &run_id, suite, &replay.scenario.id);
         let preparation = fixture
-            .prepare_observed(suite, scenario, evidence)
+            .prepare(evidence)
             .and_then(|()| prove_fixture(managed, replay, &run_id, evidence));
         let (mut result, browser_clean) = match preparation {
             Ok(()) => self.run_browser(replay, Some(&run_id), evidence),
             Err(issue) => (replay.unstarted(evidence, Some(issue)), true),
         };
         let required = fixture.cleanup_required();
-        let stopped = fixture.finish_observed(suite, scenario, evidence);
+        let stopped = fixture.finish(evidence);
         let cleanup = if stopped.is_err() || !browser_clean {
             result.block(Diagnostic::CleanupFailed);
             Cleanup::Failed

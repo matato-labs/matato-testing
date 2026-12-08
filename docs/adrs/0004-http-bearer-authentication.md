@@ -6,7 +6,7 @@ Status: Implemented for direct HTTP suites.
 
 Add optional `authentication` to direct HTTP manifests. Each entry defines how to obtain a bearer token for one identity, keyed by `(primitive, primitive_id)`. A primitive is a domain type such as `user`, `account`, or `client`. Matato does not interpret it. A step selects its identity explicitly. There is no default identity or inherited auth. A step without `auth` receives no automatic Authorization header.
 
-Load tokens before the first selected scenario. Cache each token in memory for that suite execution, then drop the cache. Do not refresh, persist, or share tokens between suite manifests, including under `execute '*'`. Treat a failed login as a setup failure, not a test assertion. Keep browser login as a normal UI flow. Do not add managed auth to WebSocket steps, command suites, or the library-only verified HTTP format.
+Load tokens before the first selected scenario. Cache each token in memory for that suite execution, then drop the cache. Do not refresh, persist, or share tokens between suite manifests, including under `execute '*'`. Treat a failed login as a setup failure, not a test assertion. Keep browser login as a normal UI flow. Do not add managed auth to WebSocket steps or the library-only verified HTTP format.
 
 ## Entry points: Manifest and selection
 

@@ -1,354 +1,55 @@
-//! Runs preflighted commands against the explicit profile target.
-//!
-//! Measured on x86_64 Linux. Other operating systems fail closed.
-//! The supervisor kills the command's process group and reaps its direct child.
-//! Managed services that outlive `start` must leave that group, redirect their
-//! stdio and be tracked by the profile under `MATATO_RUN_ID`. Only `stop` can
-//! clean up such services. Recipes must not leave untracked processes behind.
-//! A failed stop (or an uncatchable runner termination) can leave resources.
-//! Managed runs take a nonblocking exclusive lock on the readable start
-//! executable's inode through cleanup. This also serializes profiles that share
-//! that file. The lock does not cover different executables sharing a target,
-//! replaced executables, or hosts/filesystems without shared lock semantics.
-//! The runner must leave SIGCHLD at its default and own child reaping. Command
-//! deadlines bound supervision, not a spawn syscall stuck in the kernel; reaping
-//! after SIGKILL has a short additional grace period.
+//! Process-wide cancellation shared by the replay adapters.
 
-use crate::{
-    contract::{CommandSpec, RuntimeProfile},
-    evidence::{
-        CommandEvidence, Diagnostic, Evidence, MissingReason, Phase, SafeValue, StepEvidence,
-        StepKey, StepPayload, StepStatus,
-    },
-};
-use std::{
-    sync::atomic::{AtomicBool, Ordering::Relaxed},
-    time::Instant,
-};
-
-pub(crate) const MAX_STDOUT_BYTES: usize = 65_536;
-
-#[cfg(target_os = "linux")]
-#[path = "runtime/linux.rs"]
-mod platform;
-
-#[cfg(not(target_os = "linux"))]
-mod platform {
-    use super::{CommandEvidence, CommandOutput, CommandSpec};
-
-    pub(super) const UNSUPPORTED: &str = "runtime supervision requires Linux";
-
-    pub(super) fn execute(
-        _: &CommandSpec,
-        _: &str,
-        _: &str,
-        _: bool,
-        _: Option<&mut Option<CommandEvidence>>,
-    ) -> Result<CommandOutput, String> {
-        Err(UNSUPPORTED.into())
-    }
-}
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 
-/// Install the CLI's process-wide SIGINT handler before starting a run. The
-/// cancellation flag stays set until process exit. Call `finish` even after
-/// cancellation, and check `is_cancelled` before scheduling more scenarios.
+pub fn is_cancelled() -> bool {
+    CANCELLED.load(Relaxed)
+}
+
+/// The cancellation flag stays set until process exit.
 pub fn install_ctrl_c_handler() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         use std::sync::OnceLock;
         static INSTALL: OnceLock<Result<(), String>> = OnceLock::new();
         INSTALL
-            .get_or_init(|| platform::install_cancel_handler(libc::SIGINT))
+            .get_or_init(|| install_handler(libc::SIGINT))
             .clone()
     }
     #[cfg(not(target_os = "linux"))]
-    Err(platform::UNSUPPORTED.into())
+    Err("signal handling requires Linux".into())
 }
 
 #[cfg(feature = "browser")]
 pub(crate) fn install_interactive_handlers() -> Result<(), String> {
     install_ctrl_c_handler()?;
     #[cfg(target_os = "linux")]
-    return platform::install_cancel_handler(libc::SIGTERM);
+    return install_handler(libc::SIGTERM);
     #[cfg(not(target_os = "linux"))]
-    Err(platform::UNSUPPORTED.into())
+    Err("signal handling requires Linux".into())
 }
 
-pub fn is_cancelled() -> bool {
-    CANCELLED.load(Relaxed)
-}
-
-#[derive(Debug)]
-pub struct CommandOutput {
-    pub exit_code: Option<i32>,
-    pub stdout: Vec<u8>,
-}
-
-/// Execute a resolved command. Stderr goes directly to the caller's stderr.
-/// Nonzero exit codes remain distinct from supervision errors.
-pub fn execute(command: &CommandSpec, target: &str, run_id: &str) -> Result<CommandOutput, String> {
-    platform::execute(command, target, run_id, true, None)
-}
-
-pub(crate) fn execute_observed(
-    command: &CommandSpec,
-    target: &str,
-    run_id: &str,
-) -> (Result<CommandOutput, String>, Option<CommandEvidence>) {
-    let mut observation = None;
-    let output = platform::execute(command, target, run_id, true, Some(&mut observation));
-    (output, observation)
-}
-
-pub(crate) fn command_diagnostic(cancellable: bool, failure: Diagnostic) -> Diagnostic {
-    if cancellable && is_cancelled() {
-        Diagnostic::Cancelled
-    } else if !cfg!(target_os = "linux") {
-        Diagnostic::PlatformUnavailable
+#[cfg(target_os = "linux")]
+fn install_handler(signal: libc::c_int) -> Result<(), String> {
+    extern "C" fn cancel(_: libc::c_int) {
+        CANCELLED.store(true, Relaxed);
+    }
+    // SAFETY: initialize the action before registration; the handler only sets an atomic flag.
+    let result = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = cancel as *const () as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(signal, &action, std::ptr::null_mut())
+    };
+    if result == -1 {
+        Err(format!(
+            "install cancellation handler: {}",
+            std::io::Error::last_os_error()
+        ))
     } else {
-        failure
-    }
-}
-
-pub(crate) fn command_payload(observation: Option<CommandEvidence>) -> StepPayload {
-    observation.map_or(
-        StepPayload::None(MissingReason::NotAttempted),
-        StepPayload::Command,
-    )
-}
-
-struct LifecycleEvidence<'a> {
-    suite_id: &'a str,
-    sink: &'a mut Evidence,
-    scenario: Option<&'a str>,
-}
-
-impl LifecycleEvidence<'_> {
-    fn key(&self, phase: &str) -> StepKey {
-        let step = self
-            .scenario
-            .map_or_else(|| phase.into(), |id| format!("{id}.{phase}"));
-        StepKey::new(self.suite_id, "runtime", &step)
-    }
-}
-
-pub struct Runtime<'a> {
-    profile: &'a RuntimeProfile,
-    run_id: &'a str,
-    attempted: bool,
-    quiet: bool,
-    #[cfg(target_os = "linux")]
-    lease: Option<std::fs::File>,
-}
-
-impl<'a> Runtime<'a> {
-    pub fn new(profile: &'a RuntimeProfile, run_id: &'a str) -> Runtime<'a> {
-        Self {
-            profile,
-            run_id,
-            attempted: false,
-            quiet: false,
-            #[cfg(target_os = "linux")]
-            lease: None,
-        }
-    }
-
-    pub fn prepare(&mut self) -> Result<(), String> {
-        self.prepare_inner(None)
-    }
-
-    /// Prepare the profile without forwarding command stderr or raw diagnostics.
-    pub fn prepare_with_evidence(
-        &mut self,
-        suite_id: &str,
-        evidence: &mut Evidence,
-    ) -> Result<(), Diagnostic> {
-        self.prepare_observed(suite_id, None, evidence)
-    }
-
-    pub(crate) fn prepare_observed(
-        &mut self,
-        suite_id: &str,
-        scenario: Option<&str>,
-        evidence: &mut Evidence,
-    ) -> Result<(), Diagnostic> {
-        self.quiet = true;
-        self.prepare_inner(Some(LifecycleEvidence {
-            suite_id,
-            sink: evidence,
-            scenario,
-        }))
-        .map_err(|_| command_diagnostic(true, Diagnostic::SetupFailed))
-    }
-
-    fn prepare_inner(&mut self, mut evidence: Option<LifecycleEvidence<'_>>) -> Result<(), String> {
-        if std::mem::replace(&mut self.attempted, true) {
-            return Err("runtime preparation already attempted".into());
-        }
-        if is_cancelled() {
-            return Err("runtime preparation cancelled".into());
-        }
-        let RuntimeProfile::Managed {
-            target,
-            start,
-            readiness,
-            ..
-        } = self.profile;
-        self.acquire(start)?;
-        if let Err(error) = self.lifecycle("start", start, target, true, evidence.as_mut()) {
-            if let Some(evidence) = evidence {
-                evidence.sink.record(StepEvidence::not_run(
-                    evidence.key("readiness"),
-                    Phase::Setup,
-                ));
-            }
-            return Err(error);
-        }
-        self.lifecycle("readiness", readiness, target, true, evidence.as_mut())
-    }
-
-    fn acquire(&mut self, start: &CommandSpec) -> Result<(), String> {
-        #[cfg(target_os = "linux")]
-        {
-            use std::fs::{File, TryLockError};
-            // shortcut: lock the start executable inode (also serializes profiles
-            // that share it); switch to an explicit lease key when the contract has one.
-            let lease =
-                File::open(&start.program).map_err(|e| format!("managed profile lock: {e}"))?;
-            lease.try_lock().map_err(|e| match e {
-                TryLockError::WouldBlock => "managed profile already in use".into(),
-                TryLockError::Error(e) => format!("managed profile lock: {e}"),
-            })?;
-            self.lease = Some(lease);
-            Ok(())
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = start;
-            Err(platform::UNSUPPORTED.into())
-        }
-    }
-
-    fn lifecycle(
-        &self,
-        phase: &str,
-        command: &CommandSpec,
-        target: &str,
-        cancellable: bool,
-        evidence: Option<&mut LifecycleEvidence<'_>>,
-    ) -> Result<(), String> {
-        let started = Instant::now();
-        let mut observation = None;
-        let capture = (self.quiet || evidence.is_some()).then_some(&mut observation);
-        let output = platform::execute(command, target, self.run_id, cancellable, capture);
-        if let Some(evidence) = evidence {
-            let passed = matches!(&output, Ok(output) if output.exit_code == Some(0));
-            let failure = if cancellable {
-                Diagnostic::SetupFailed
-            } else {
-                Diagnostic::CleanupFailed
-            };
-            evidence.sink.record(StepEvidence {
-                key: evidence.key(phase),
-                phase: if cancellable {
-                    Phase::Setup
-                } else {
-                    Phase::Cleanup
-                },
-                elapsed: Some(started.elapsed()),
-                status: if passed {
-                    StepStatus::Pass
-                } else {
-                    StepStatus::Blocked
-                },
-                detail: (!passed)
-                    .then(|| SafeValue::Diagnostic(command_diagnostic(cancellable, failure))),
-                expected: Some(SafeValue::Number(0)),
-                actual: Some(
-                    observation
-                        .as_ref()
-                        .and_then(|process| process.exit_code)
-                        .map_or(SafeValue::Unavailable, |code| {
-                            SafeValue::Number(code.into())
-                        }),
-                ),
-                payload: command_payload(observation),
-            });
-        }
-        match output {
-            Ok(CommandOutput {
-                exit_code: Some(0), ..
-            }) => Ok(()),
-            Ok(CommandOutput {
-                exit_code: Some(code),
-                ..
-            }) => Err(format!("{phase}: exit code {code}")),
-            Ok(_) => Err(format!("{phase}: terminated by signal")),
-            Err(e) => Err(format!("{phase}: {e}")),
-        }
-    }
-
-    /// Whether `finish` will attempt managed cleanup.
-    pub fn cleanup_required(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        return self.lease.is_some();
-        #[cfg(not(target_os = "linux"))]
-        false
-    }
-
-    /// Call once after every preparation attempt, including on error. Stop
-    /// ignores cancellation, but still uses its configured timeout.
-    pub fn finish(mut self) -> Result<(), String> {
-        self.stop(None)
-    }
-
-    /// Finish managed cleanup, ignoring cancellation as in `finish`.
-    pub fn finish_with_evidence(
-        self,
-        suite_id: &str,
-        evidence: &mut Evidence,
-    ) -> Result<(), Diagnostic> {
-        self.finish_observed(suite_id, None, evidence)
-    }
-
-    pub(crate) fn finish_observed(
-        mut self,
-        suite_id: &str,
-        scenario: Option<&str>,
-        evidence: &mut Evidence,
-    ) -> Result<(), Diagnostic> {
-        self.quiet = true;
-        self.stop(Some(LifecycleEvidence {
-            suite_id,
-            sink: evidence,
-            scenario,
-        }))
-        .map_err(|_| Diagnostic::CleanupFailed)
-    }
-
-    fn stop(&mut self, mut evidence: Option<LifecycleEvidence<'_>>) -> Result<(), String> {
-        #[cfg(not(target_os = "linux"))]
-        let _ = evidence.as_mut();
-
-        #[cfg(target_os = "linux")]
-        if let Some(_lease) = self.lease.take() {
-            let RuntimeProfile::Managed { target, stop, .. } = self.profile;
-            return self.lifecycle("stop", stop, target, false, evidence.as_mut());
-        }
         Ok(())
-    }
-}
-
-impl Drop for Runtime<'_> {
-    fn drop(&mut self) {
-        if let Err(e) = self.stop(None) {
-            if self.quiet {
-                eprintln!("runtime cleanup: {}", Diagnostic::CleanupFailed);
-            } else {
-                eprintln!("runtime cleanup: {e}");
-            }
-        }
     }
 }

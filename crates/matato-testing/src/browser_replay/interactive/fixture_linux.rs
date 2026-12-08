@@ -1,6 +1,6 @@
-use super::{CANCELLED, CommandOutput, CommandSpec, MAX_STDOUT_BYTES, is_cancelled};
+use super::{CommandSpec, is_cancelled};
 use crate::contract::MAX_TIMEOUT_MS;
-use crate::evidence::{CommandEvidence, SafeValue, StdinMode};
+use crate::evidence::{FixtureProcess, SafeValue};
 use std::{
     io::{self, Read},
     os::{
@@ -8,40 +8,23 @@ use std::{
         unix::process::{CommandExt, ExitStatusExt},
     },
     process::{Child, Command, ExitStatus, Stdio},
-    sync::atomic::Ordering::Relaxed,
     thread,
     time::{Duration, Instant},
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const REAP_GRACE: Duration = Duration::from_millis(250);
-const STDERR_LIMIT: usize = 65_536;
+const OUTPUT_LIMIT: usize = 65_536;
 
 type Pid = libc::pid_t;
-
-pub(super) fn install_cancel_handler(signal: libc::c_int) -> Result<(), String> {
-    extern "C" fn cancel(_: libc::c_int) {
-        CANCELLED.store(true, Relaxed);
-    }
-
-    // SAFETY: a zeroed sigaction is initialized below; the handler only sets an atomic flag.
-    let result = unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = cancel as *const () as libc::sighandler_t;
-        action.sa_flags = libc::SA_RESTART;
-        libc::sigemptyset(&mut action.sa_mask);
-        libc::sigaction(signal, &action, std::ptr::null_mut())
-    };
-    cvt(result).map_err(|e| format!("install cancellation handler: {e}"))
-}
 
 pub(super) fn execute(
     spec: &CommandSpec,
     target: &str,
     run_id: &str,
     cancellable: bool,
-    observation: Option<&mut Option<CommandEvidence>>,
-) -> Result<CommandOutput, String> {
+    observation: &mut Option<FixtureProcess>,
+) -> Result<(), String> {
     if !spec.program.is_absolute() || !spec.cwd.is_absolute() {
         return Err("command requires resolved program and cwd paths".into());
     }
@@ -61,49 +44,30 @@ pub(super) fn execute(
         .env("MATATO_RUN_ID", run_id)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(if observation.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::inherit()
-        })
+        .stderr(Stdio::piped())
         .process_group(0)
         .spawn()
         .map_err(|e| format!("spawn {}: {e}", spec.program.display()))?;
     let pid = child.id() as Pid;
     let mut stdout = child.stdout.take().expect("spawned with piped stdout");
-    let mut stderr = child.stderr.take();
+    let mut stderr = child.stderr.take().expect("spawned with piped stderr");
     let mut streams = Streams::default();
     let output = nonblocking(&stdout)
-        .and_then(|()| stderr.as_ref().map_or(Ok(()), nonblocking))
+        .and_then(|()| nonblocking(&stderr))
         .map_err(|e| format!("configure command pipes: {e}"))
-        .and_then(|()| {
-            streams.collect(
-                &mut stdout,
-                stderr.as_mut().map(|pipe| pipe as &mut dyn Read),
-                pid,
-                deadline,
-                cancellable,
-            )
-        });
+        .and_then(|()| streams.collect(&mut stdout, &mut stderr, pid, deadline, cancellable));
     let cleanup = terminate(child, pid);
-    if let Some(observation) = observation {
-        // Do not report the supervisor's own kill as a recipe exit signal.
-        let status = cleanup.as_ref().ok().filter(|_| output.is_ok());
-        *observation = Some(CommandEvidence {
-            argument_count: spec.args.len(),
-            stdin: StdinMode::Closed,
-            stdout: streams.stdout.summary(MAX_STDOUT_BYTES),
-            stderr: streams.stderr.summary(STDERR_LIMIT),
-            exit_code: status.and_then(ExitStatus::code),
-            signal: status.and_then(ExitStatusExt::signal),
-            recipe_assertions_verified: false,
-        });
-    }
+    // A kill during cleanup is not the fixture process exit status.
+    let status = cleanup.as_ref().ok().filter(|_| output.is_ok());
+    *observation = Some(FixtureProcess {
+        stdout: streams.stdout.summary(OUTPUT_LIMIT),
+        stderr: streams.stderr.summary(OUTPUT_LIMIT),
+        exit_code: status.and_then(ExitStatus::code),
+        signal: status.and_then(ExitStatusExt::signal),
+    });
     match (output, cleanup) {
-        (Ok(()), Ok(status)) => Ok(CommandOutput {
-            exit_code: status.code(),
-            stdout: streams.envelope,
-        }),
+        (Ok(()), Ok(status)) if status.success() => Ok(()),
+        (Ok(()), Ok(status)) => Err(format!("fixture process exited with {status}")),
         (Err(cause), Err(cleanup)) => Err(format!("{cause}; {cleanup}")),
         (Err(e), _) | (_, Err(e)) => Err(e),
     }
@@ -181,14 +145,13 @@ impl Deadline {
 struct Streams {
     stdout: Stream,
     stderr: Stream,
-    envelope: Vec<u8>,
 }
 
 impl Streams {
     fn collect(
         &mut self,
         stdout: &mut impl Read,
-        mut stderr: Option<&mut dyn Read>,
+        stderr: &mut impl Read,
         pid: Pid,
         deadline: Deadline,
         cancellable: bool,
@@ -205,19 +168,14 @@ impl Streams {
             }
             let n = self
                 .stdout
-                .drain(stdout, &mut chunk, MAX_STDOUT_BYTES)
+                .drain(stdout, &mut chunk, OUTPUT_LIMIT)
                 .map_err(|e| format!("read command stdout: {e}"))?;
-            self.envelope
-                .extend_from_slice(&chunk[..n.min(MAX_STDOUT_BYTES + 1 - self.envelope.len())]);
             // Service each ready pipe once per iteration, even if the other stays busy.
-            let m = match stderr.as_deref_mut() {
-                Some(pipe) => self
-                    .stderr
-                    .drain(pipe, &mut chunk, STDERR_LIMIT)
-                    .map_err(|e| format!("read command stderr: {e}"))?,
-                None => 0,
-            };
-            if exited && self.stdout.eof && (stderr.is_none() || self.stderr.eof) {
+            let m = self
+                .stderr
+                .drain(stderr, &mut chunk, OUTPUT_LIMIT)
+                .map_err(|e| format!("read fixture stderr: {e}"))?;
+            if exited && self.stdout.eof && self.stderr.eof {
                 return Ok(());
             }
             if n == 0 && m == 0 {

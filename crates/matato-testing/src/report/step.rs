@@ -1,7 +1,7 @@
 use super::{assertion, display_label, elapsed, status};
 use crate::evidence::{
-    Artifact, CommandEvidence, Evidence, HttpRequest, HttpResponse, MissingReason, Phase,
-    SafeHeaders, StdinMode, StepEvidence, StepKey, StepPayload, StepScope,
+    Artifact, Evidence, FixtureProcess, HttpRequest, HttpResponse, MissingReason, Phase,
+    SafeHeaders, StepEvidence, StepKey, StepPayload, StepScope,
 };
 use std::fmt::Write;
 
@@ -46,8 +46,7 @@ fn render(
         StepPayload::None(reason) => {
             let _ = write!(line, "; evidence missing: {reason}");
         }
-        StepPayload::RecipeReported => line.push_str("; recipe-reported (not observed directly)"),
-        StepPayload::Command(cmd) => command_line(&mut line, cmd),
+        StepPayload::FixtureProcess(process) => fixture_line(&mut line, process),
         StepPayload::Http { request, response } => {
             http_line(&mut line, request.as_ref(), response.as_ref())
         }
@@ -81,22 +80,16 @@ fn step_name(key: &StepKey, markdown: bool, step_id_only: bool) -> String {
     }
 }
 
-fn command_line(line: &mut String, cmd: &CommandEvidence) {
-    let stdin = match cmd.stdin {
-        StdinMode::Closed => "closed",
-    };
+fn fixture_line(line: &mut String, process: &FixtureProcess) {
     let _ = write!(
         line,
-        "; command spawned; args: {} (values redacted); stdin: {stdin}; stdout: {}; stderr: {}",
-        cmd.argument_count, cmd.stdout, cmd.stderr
+        "; fixture process; stdout: {}; stderr: {}",
+        process.stdout, process.stderr
     );
-    for (label, value) in [("exit code", cmd.exit_code), ("signal", cmd.signal)] {
+    for (label, value) in [("exit code", process.exit_code), ("signal", process.signal)] {
         if let Some(value) = value {
             let _ = write!(line, "; {label}: {value}");
         }
-    }
-    if cmd.recipe_assertions_verified {
-        line.push_str("; recipe result envelope and exit agreement verified");
     }
 }
 

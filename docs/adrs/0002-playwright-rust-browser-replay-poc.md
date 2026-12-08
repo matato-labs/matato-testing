@@ -20,7 +20,7 @@ flowchart LR
     C --> E
 ```
 
-Keep the `validate` and `run` commands with `--url`. `validate` checks the whole selected suite without launching a browser or contacting the app. `run` selects the executor explicitly from the saved format. Existing HTTP suites and V1 command suites retain their behavior.
+Keep the `validate` and `run` commands with `--url`. `validate` checks the whole selected suite without launching a browser or contacting the app. `run` selects the executor explicitly from the saved format. Existing HTTP suites retain their behavior.
 
 ## Execution
 

@@ -1,6 +1,6 @@
 //! Safe report projection and private run storage. Never use these summaries for assertions.
 
-use crate::contract::{Cleanup, Revision, ScenarioResult, Status};
+use crate::contract::{Cleanup, Revision, Status};
 use std::{fmt, path::Path, sync::Arc, time::Duration};
 
 pub const TEXT_LIMIT: usize = 1024 * 1024;
@@ -248,21 +248,12 @@ pub struct HttpResponse {
     pub body: SafeValue,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum StdinMode {
-    Closed,
-}
-
 #[derive(Clone, Debug)]
-pub struct CommandEvidence {
-    /// Construct this only after observed spawn. No executable, args, or env are retained.
-    pub argument_count: usize,
-    pub stdin: StdinMode,
+pub struct FixtureProcess {
     pub stdout: SafeValue,
     pub stderr: SafeValue,
     pub exit_code: Option<i32>,
     pub signal: Option<i32>,
-    pub recipe_assertions_verified: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -300,7 +291,7 @@ pub enum StepPayload {
         request: Option<HttpRequest>,
         response: Option<HttpResponse>,
     },
-    Command(CommandEvidence),
+    FixtureProcess(FixtureProcess),
     WebSocket {
         action: WebSocketAction,
         message: Option<SafeValue>,
@@ -309,7 +300,6 @@ pub enum StepPayload {
         action: BrowserAction,
         screenshot: Artifact,
     },
-    RecipeReported,
 }
 
 #[derive(Clone, Debug)]
@@ -351,25 +341,6 @@ pub struct SafeScenarioResult {
 }
 
 pub(crate) type ScenarioProgress<'a> = &'a (dyn Fn(&SafeScenarioResult) + Sync);
-
-impl SafeScenarioResult {
-    /// Call only after verifying the V1 result envelope and process exit agreement.
-    pub fn from_verified_recipe(result: &ScenarioResult, elapsed: Option<Duration>) -> Self {
-        let redact = |value: Option<&str>| value.map(|s| SafeValue::unknown(Some(s)));
-        Self {
-            id: SafeLabel::id(&result.scenario_id),
-            status: result.status.into(),
-            elapsed,
-            detail: redact(result.detail.as_deref()),
-            failing_step: result
-                .failing_step
-                .as_ref()
-                .map(|_| SafeLabel::id("recipe-reported-step")),
-            expected: redact(result.expected.as_deref()),
-            actual: redact(result.actual.as_deref()),
-        }
-    }
-}
 
 #[derive(Clone, Debug)]
 pub struct SuiteOutcome {

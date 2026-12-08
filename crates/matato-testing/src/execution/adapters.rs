@@ -1,33 +1,27 @@
 use super::{Observed, SuiteProgress};
+#[cfg(not(feature = "browser"))]
+use crate::evidence::{Diagnostic, Phase, StepEvidence, StepKey};
 use crate::{
-    contract::{self, Cleanup, LoadedSuite, Resolved, RuntimeProfile, Status},
+    contract::{self, Cleanup, Resolved, Status},
     evidence::{
-        Diagnostic, Evidence, Phase, SafeLabel, SafeScenarioResult, ScenarioProgress, StepEvidence,
-        StepKey, StepStatus, SuiteOutcome,
+        Evidence, SafeLabel, SafeScenarioResult, ScenarioProgress, StepStatus, SuiteOutcome,
     },
-    http_replay, replay,
+    http_replay,
     report::BindingLabel,
-    runtime::{self, Runtime},
 };
 
 pub(super) fn dispatch(
     suite: Resolved,
-    run_id: &str,
     evidence: &mut Evidence,
     progress: SuiteProgress<'_>,
 ) -> Observed<(BindingLabel, SuiteOutcome)> {
     let suite_id = SafeLabel::id(match &suite {
-        Resolved::Command(suite) => &suite.suite.id,
         Resolved::Http(suite, _) => &suite.id,
         Resolved::Browser(suite, _) => &suite.id,
         Resolved::InteractiveBrowser(suite) => &suite.id,
     });
     let progress = &|result: &SafeScenarioResult| progress(&suite_id, result);
     let (binding, outcome) = match suite {
-        Resolved::Command(suite) => (
-            BindingLabel::Profile(SafeLabel::id(&suite.profile_id)),
-            run_command(&suite, run_id, evidence, progress),
-        ),
         Resolved::Http(suite, target) => (
             BindingLabel::Http,
             http_replay::run_observed(&suite, &target, None, evidence, progress),
@@ -172,6 +166,7 @@ fn run_interactive(
     }
 }
 
+#[cfg(not(feature = "browser"))]
 fn not_run(id: &str) -> SafeScenarioResult {
     SafeScenarioResult {
         id: SafeLabel::id(id),
@@ -181,49 +176,5 @@ fn not_run(id: &str) -> SafeScenarioResult {
         failing_step: None,
         expected: None,
         actual: None,
-    }
-}
-
-fn run_command(
-    suite: &LoadedSuite,
-    run_id: &str,
-    evidence: &mut Evidence,
-    progress: ScenarioProgress<'_>,
-) -> SuiteOutcome {
-    let RuntimeProfile::Managed { target, .. } = &suite.profile;
-    let id = &suite.suite.id;
-    let mut runtime = Runtime::new(&suite.profile, run_id);
-    let preparation = runtime.prepare_with_evidence(id, evidence).err();
-    let scenarios = suite
-        .suite
-        .scenarios
-        .iter()
-        .map(|scenario| {
-            let result = if preparation.is_some() || runtime::is_cancelled() {
-                evidence.record(StepEvidence::not_run(
-                    StepKey::new(id, &scenario.id, "command"),
-                    Phase::Replay,
-                ));
-                not_run(&scenario.id)
-            } else {
-                replay::run_with_evidence(id, scenario, target, run_id, evidence)
-            };
-            progress(&result);
-            result
-        })
-        .collect();
-    let required = runtime.cleanup_required();
-    let stop = runtime.finish_with_evidence(id, evidence).err();
-    let cleanup = match (stop, required) {
-        (Some(_), _) => Cleanup::Failed,
-        (None, true) => Cleanup::Passed,
-        (None, false) => Cleanup::NotRequired,
-    };
-    SuiteOutcome {
-        scenarios,
-        cleanup,
-        diagnostic: preparation
-            .or(stop)
-            .or_else(|| runtime::is_cancelled().then_some(Diagnostic::Cancelled)),
     }
 }

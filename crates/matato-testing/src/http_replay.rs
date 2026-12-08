@@ -34,7 +34,7 @@ pub fn run_with_evidence(
     scenario_id: Option<&str>,
     evidence: &mut Evidence,
 ) -> SuiteOutcome {
-    // Unlike the CLI adapter, library callers can pass a suite directly from serde.
+    // Library callers can pass a deserialized suite without CLI preflight.
     let diagnostic = if http::validate_suite(suite, &suite.id, !suite.is_direct()).is_err() {
         Some(Diagnostic::InvalidManifest)
     } else if suite.is_direct() && crate::contract::browser::parse_origin(target.as_str()).is_none()
