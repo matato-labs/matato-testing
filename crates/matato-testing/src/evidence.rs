@@ -248,16 +248,8 @@ pub struct HttpResponse {
     pub body: SafeValue,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum StdinMode {
-    Closed,
-}
-
 #[derive(Clone, Debug)]
-pub struct CommandEvidence {
-    /// Construct this only after observed spawn. No executable, args, or env are retained.
-    pub argument_count: usize,
-    pub stdin: StdinMode,
+pub struct FixtureProcess {
     pub stdout: SafeValue,
     pub stderr: SafeValue,
     pub exit_code: Option<i32>,
@@ -299,7 +291,7 @@ pub enum StepPayload {
         request: Option<HttpRequest>,
         response: Option<HttpResponse>,
     },
-    Command(CommandEvidence),
+    FixtureProcess(FixtureProcess),
     WebSocket {
         action: WebSocketAction,
         message: Option<SafeValue>,

@@ -1,11 +1,31 @@
 use super::{
-    CommandSpec, MAX_TIMEOUT_MS, RuntimeProfile,
+    MAX_TIMEOUT_MS,
     load::{Inputs, normalized},
 };
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum RuntimeProfile {
+    Managed {
+        target: String,
+        start: CommandSpec,
+        readiness: CommandSpec,
+        stop: CommandSpec,
+    },
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CommandSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub timeout_ms: u64,
+}
+
 impl CommandSpec {
-    pub(super) fn validate(&self) -> Result<(), String> {
+    fn validate(&self) -> Result<(), String> {
         if !(1..=MAX_TIMEOUT_MS).contains(&self.timeout_ms) {
             return Err(format!("timeout_ms must be in 1..={MAX_TIMEOUT_MS}"));
         }
@@ -17,7 +37,7 @@ impl CommandSpec {
         Ok(())
     }
 
-    pub(super) fn resolve(&mut self, inputs: &Inputs<'_>) -> Result<(), String> {
+    fn resolve(&mut self, inputs: &Inputs<'_>) -> Result<(), String> {
         self.validate()?;
         self.program = resolve_path(inputs, &self.program, false)?;
         self.cwd = resolve_path(inputs, &self.cwd, true)?;

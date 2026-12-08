@@ -14,22 +14,12 @@ case "$1" in
         if [ "$1" = slow-stop ]; then exec sleep 10; fi
         ;;
     hang)
-        printf 'fixture: waiting for cancellation or timeout\n' >&2
         printf '%s' "$$" > "hanging-$MATATO_RUN_ID"
         exec sleep 10
         ;;
     hold-stdout)
         sleep 10 &
         printf '%s' "$!" > "descendant-$MATATO_RUN_ID"
-        ;;
-    assertion)
-        printf '%s' 'business rejection'
-        exit 1
-        ;;
-    overflow)
-        if read -r unused; then exit 19; fi
-        printf '%s\n' "$2"
-        head -c 200000 /dev/zero
         ;;
     *) exit 18 ;;
 esac

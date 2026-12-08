@@ -15,7 +15,7 @@ Save declarative HTTP, WebSocket, or interactive browser scenarios in `suite.jso
 
 ## Library-only verification
 
-The CLI does not stage, verify, or revise drafts. This workflow is available through the Rust library for policy-gated HTTP and read-only browser suites. Command suites (`kind: "command"`) are not supported. Archive them outside the suite catalog so `execute --all` does not report them as blocked.
+The CLI does not stage, verify, or revise drafts. This workflow is available through the Rust library for policy-gated HTTP and read-only browser suites.
 
 For older HTTP and browser suites, remove `version` from `suite.json` and nested `recipe` objects. For verified suites, the old receipt covers the original manifest bytes. Archive the old suite outside the suite catalog before you stage and verify the updated suite under the same ID.
 

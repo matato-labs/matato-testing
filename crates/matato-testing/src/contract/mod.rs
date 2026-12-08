@@ -1,6 +1,9 @@
 pub mod browser;
 mod catalog;
-mod command;
+#[cfg(feature = "browser")]
+mod fixture;
+#[cfg(feature = "browser")]
+pub(crate) use fixture::{CommandSpec, RuntimeProfile};
 pub mod http;
 pub mod interactive;
 mod load;
@@ -26,27 +29,6 @@ pub use result::{Cleanup, Revision, Status};
 
 pub const MAX_TIMEOUT_MS: u64 = 300_000;
 pub(crate) const UNUSED_BINDING: &str = "unused binding option for selected suite";
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum RuntimeProfile {
-    Managed {
-        target: String,
-        start: CommandSpec,
-        readiness: CommandSpec,
-        stop: CommandSpec,
-    },
-}
-
-// Wire paths are relative. load returns these paths canonicalized.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CommandSpec {
-    pub program: PathBuf,
-    pub args: Vec<String>,
-    pub cwd: PathBuf,
-    pub timeout_ms: u64,
-}
 
 pub(crate) fn nonce() -> Result<String, &'static str> {
     let mut bytes = [0; 16];

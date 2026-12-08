@@ -49,7 +49,7 @@ impl Execution {
     /// Dispatch once per eligible suite, in snapshot order.
     pub fn execute<T>(
         &self,
-        mut dispatch: impl FnMut(Resolved, &str) -> Observed<T>,
+        mut dispatch: impl FnMut(Resolved) -> Observed<T>,
     ) -> Result<Schedule<'_, T>, &'static str> {
         let selection = self.selection.as_ref().map_err(|error| *error)?;
         let wildcard = matches!(self.selector, Selector::All);
@@ -123,7 +123,7 @@ impl Execution {
         item: &'a Selection,
         saved: Result<&SavedManifest, &'static str>,
         wildcard: bool,
-        dispatch: impl FnOnce(Resolved, &str) -> Observed<T>,
+        dispatch: impl FnOnce(Resolved) -> Observed<T>,
     ) -> Result<Row<'a, T>, &'static str> {
         let started = Instant::now();
         let disposition = self.run_selected(item, saved, wildcard, dispatch)?;
@@ -143,7 +143,7 @@ impl Execution {
         item: &Selection,
         saved: Result<&SavedManifest, &'static str>,
         wildcard: bool,
-        dispatch: impl FnOnce(Resolved, &str) -> Observed<T>,
+        dispatch: impl FnOnce(Resolved) -> Observed<T>,
     ) -> Result<Disposition<T>, &'static str> {
         if runtime::is_cancelled() {
             return Ok(Disposition::NotRun);
@@ -176,7 +176,7 @@ impl Execution {
         if runtime::is_cancelled() {
             return Ok(Disposition::NotRun);
         }
-        Ok(Disposition::Observed(dispatch(suite, &self.run_id)))
+        Ok(Disposition::Observed(dispatch(suite)))
     }
 
     fn selection_gate<T>(
@@ -271,7 +271,7 @@ pub fn run_with_progress(
         execution.selector.label(),
         ReportKind::Latest { verbose },
         |run, evidence| {
-            let schedule = execution.execute(|suite, _| dispatch(suite, evidence, &progress));
+            let schedule = execution.execute(|suite| dispatch(suite, evidence, &progress));
             match schedule {
                 Ok(schedule) => {
                     run.verdict = schedule.verdict;
