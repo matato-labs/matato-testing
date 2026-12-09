@@ -11,7 +11,6 @@ import tarfile
 import tempfile
 
 
-CID, *SELECTION = sys.argv[1:]
 PROJECT = Path.cwd()
 CATALOG = Path('.matato-testing')
 WORK = '/tmp/matato-testing-active'
@@ -90,7 +89,10 @@ def copy_reports():
             for member in archive:
                 stage_report(stage, archive, member)
         latest = stage / 'latest.json'
-        verdict = json.loads(latest.read_bytes())['status']
+        snapshot = json.loads(latest.read_bytes())
+        verdict = snapshot['status']
+        if verdict not in ('pass', 'fail', 'blocked'):
+            raise ValueError('invalid report status')
         for run in stage.glob('runs/*'):
             target = results / 'runs' / run.name
             target.parent.mkdir(mode=0o700, exist_ok=True)
@@ -100,7 +102,9 @@ def copy_reports():
             print(f'Local screenshot report: {target / "report.md"}')
         latest.replace(results / 'latest.json')
         print(f'Local report: {results / "latest.json"}')
-        return verdict
+        if snapshot.get('runner_error') is not None:
+            return 3
+        return {'pass': 0, 'fail': 1, 'blocked': 2}[verdict]
 
 
 class CleanupFailed(RuntimeError):
@@ -110,7 +114,7 @@ class CleanupFailed(RuntimeError):
 def cancel_phase(pidfile, child):
     try:
         guest('bash', '-c', 'read -r pid < "$1" && kill -TERM -- "-$pid"', '--', pidfile, timeout=5)
-        child.wait(timeout=10)
+        return child.wait(timeout=10)
     except sp.TimeoutExpired as e:
         child.kill()
         raise CleanupFailed('could not confirm guest cancellation; recreate the DevPod') from e
@@ -125,9 +129,10 @@ def phase(name, seconds, *args):
         try:
             return child.wait(timeout=seconds + 15)
         except KeyboardInterrupt:
-            cancel_phase(pidfile, child)
+            status = cancel_phase(pidfile, child)
             if name == 'run':
-                return None  # The guest can have committed its final verdict during cancellation.
+                # A signal can arrive after the guest commits its report but before it exits.
+                return None if status < 0 or status >= 128 else status
             raise
         except sp.TimeoutExpired:
             cancel_phase(pidfile, child)
@@ -145,7 +150,7 @@ def replay():
             cmd.append('MATATO_BROWSER_SCREENSHOTS=1')
         status = phase('run', 600, *cmd, 'matato-testing', 'execute', *SELECTION, '--origin', ORIGIN)
         if status is None:
-            return {'pass': 0, 'fail': 1, 'blocked': 2}.get(copy_reports(), 3)
+            return copy_reports()
         if status not in (0, 1, 2, 3):
             raise ValueError(f'guest runner failed: exit {status}')
         copy_reports()
@@ -185,10 +190,12 @@ def cancel(*_):
     raise KeyboardInterrupt
 
 
-os.umask(0o077)
-signal.signal(signal.SIGTERM, cancel)
-try:
-    sys.exit(main())
-except (OSError, ValueError, KeyError, RuntimeError, sp.SubprocessError, tarfile.TarError, KeyboardInterrupt) as error:
-    print(f'Local replay did not complete: {str(error) or "cancelled"}', file=sys.stderr)
-    sys.exit(3)
+if __name__ == '__main__':
+    CID, *SELECTION = sys.argv[1:]
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, cancel)
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, RuntimeError, sp.SubprocessError, tarfile.TarError, KeyboardInterrupt) as error:
+        print(f'Local replay did not complete: {str(error) or "cancelled"}', file=sys.stderr)
+        sys.exit(3)
