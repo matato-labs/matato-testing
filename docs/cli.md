@@ -4,8 +4,8 @@ Save declarative HTTP, WebSocket, or interactive browser scenarios in `suite.jso
 
 ## Set up
 
-1. On Linux or macOS, install from the MatatoTesting checkout with Rust 1.95+: `cargo install --path crates/matato-testing --locked`. This build includes the browser adapter. Browser replay requires Linux. To omit the adapter, add `--no-default-features`.
-2. Make sure the Cargo binary directory is on `PATH`. Run from the project directory containing `.matato-testing/`. Git and commits are optional. The project can be a subdirectory of a repository.
+1. On Linux x86_64, download `matato-testing-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/matato-labs/matato-testing/releases). Extract it with `tar -xzf matato-testing-linux-x86_64.tar.gz`. The binary is built on Ubuntu 24.04. Each `main-<commit>` release identifies the commit that passed CI. Alternatively, on Linux or macOS, install from the checkout with Rust 1.95+: `cargo install --path crates/matato-testing --locked`. Both builds include the browser adapter. To omit it when building from source, add `--no-default-features`.
+2. Put the extracted `matato-testing` binary in a directory on `PATH`, or make sure the Cargo binary directory is on `PATH` if you installed from source. Run from the project directory containing `.matato-testing/`. Git and commits are optional. The project can be a subdirectory of a repository.
 3. To use Pi, trust and load the package with `pi -e /absolute/path/to/matato-testing`. Ignore `.matato-testing/results/` in the project.
 
 ## Write an HTTP suite
