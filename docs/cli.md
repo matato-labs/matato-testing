@@ -81,6 +81,8 @@ ID lists print one ID per line, in catalog ID order and then scenario declaratio
 
 Bare `execute` prints usage and succeeds without reading suites, starting targets, or writing a report. To run tests, choose either `--id ID` (the same selection as `describe`) or `--all`, not both. In Pi, use `/matato-testing execute` with the same options; replay does not call an agent.
 
+For a prepared Linux DevPod, use [`--local CONTAINER_ID`](devpod.md) instead of `--origin`. This starts the synthetic app and runs direct replay inside the container. `--origin` still uses an already running instance and does not deploy anything.
+
 | Suite | Required options |
 | --- | --- |
 | [Direct HTTP/WebSocket](http-suites.md) | `--origin <app-origin>`. Optional `--auth-origin <login-origin>` for endpoint login only. |

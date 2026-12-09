@@ -1,0 +1,9 @@
+[tools]
+rust = "1.100.1"
+node = "26.13.1" # includes npm
+bun = "1.4.5"
+pnpm = "10.32.1"
+yarn = "1.22.22"
+java = "temurin-21.0.10+7.0.LTS"
+"npm:playwright-core" = "1.65.1"
+"github:matato-labs/matato-testing" = "main-97581afd64421a9703cab50101fd6bf7eec6afdf"

@@ -4,7 +4,7 @@ const usage = [
   "Usage: /matato-testing plan <request>",
   "/matato-testing describe (--all | --id ID) [--scenarios]",
   "/matato-testing describe --scenarios | --suites",
-  "/matato-testing execute (--all | --id ID) [--origin ORIGIN] [--auth-origin ORIGIN] [--url URL] [--fixture ID] [--verbose]",
+  "/matato-testing execute (--all | --id ID) [--origin ORIGIN | --local CONTAINER_ID] [--auth-origin ORIGIN] [--url URL] [--fixture ID] [--verbose]",
 ].join("\n");
 
 // Only literal arguments. Quote a whole value to include spaces; never evaluate a shell.

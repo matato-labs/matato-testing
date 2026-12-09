@@ -88,6 +88,17 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
     assert!(!project.path().join(".matato-testing/drafts").exists());
 
     let root = project.path().to_str().unwrap();
+    let conflict = cli(&[
+        "execute",
+        "--id",
+        "order-flow",
+        "--origin",
+        "http://localhost:4001",
+        "--local",
+        "0123456789ab",
+    ]);
+    assert_eq!(conflict.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("--local cannot be combined"));
     let root_override = cli(&["describe", "--id", "order.payment-declined", "--root", root]);
     assert_eq!(root_override.status.code(), Some(3), "{root_override:?}");
 

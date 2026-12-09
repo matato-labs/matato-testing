@@ -1,0 +1,8 @@
+{
+  "name": "matato-testing",
+  "build": { "dockerfile": "Dockerfile", "context": ".." },
+  "workspaceMount": "type=tmpfs,target=/workspaces/matato-testing",
+  "workspaceFolder": "/workspaces/matato-testing",
+  "remoteUser": "ubuntu",
+  "runArgs": ["--cpus=4", "--memory=8g", "--network=none", "--shm-size=1g", "--security-opt=seccomp=/usr/share/containers/seccomp.json"]
+}
