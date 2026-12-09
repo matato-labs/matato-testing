@@ -1,0 +1,68 @@
+name: release
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    concurrency:
+      group: release-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: useblacksmith/checkout@v1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Linux x86_64 binary
+        run: |
+          cargo build --release --locked --bin matato-testing --target-dir target
+          tar -czf matato-testing-linux-x86_64.tar.gz -C target/release matato-testing
+      - name: Publish binary to GitHub Releases
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          tag="main-$SOURCE_SHA"
+          ref="refs/tags/$tag"
+          asset=matato-testing-linux-x86_64.tar.gz
+
+          # An existing tag takes precedence over gh release create --target.
+          tag_sha=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" \
+            --jq ".[] | select(.ref == \"$ref\") | .object.sha")
+          if [[ -z $tag_sha ]]; then
+            tag_sha=$(gh api --method POST "repos/$GH_REPO/git/refs" \
+              -f ref="$ref" -f sha="$SOURCE_SHA" --jq '.object.sha')
+          fi
+          if [[ $tag_sha != "$SOURCE_SHA" ]]; then
+            echo "Release tag $tag does not point directly to the CI commit" >&2
+            exit 1
+          fi
+
+          if draft=$(gh release view "$tag" --json isDraft --jq '.isDraft'); then
+            if [[ $draft == false ]]; then
+              echo "$tag is already published"
+              exit 0
+            fi
+            gh release upload "$tag" "$asset" --clobber
+            gh release edit "$tag" --draft=false
+          else
+            gh release create "$tag" "$asset" --verify-tag \
+              --title "Matato Testing ${SOURCE_SHA:0:12}" --generate-notes
+          fi
