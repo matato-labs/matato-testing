@@ -12,11 +12,12 @@ const DESCRIBE: &str = "  matato-testing describe (--all | --id ID) [--scenarios
   --id ID      Describe a named suite or a unique scenario.
   --scenarios  Print only scenario IDs, one per line.
   --suites     Print only named suite IDs, one per line.";
-const EXECUTE: &str = "  matato-testing execute (--all | --id ID) [--origin ORIGIN] [--auth-origin ORIGIN] [--url URL] [--fixture ID] [--verbose]
+const EXECUTE: &str = "  matato-testing execute (--all | --id ID) [--origin ORIGIN | --local CONTAINER_ID] [--auth-origin ORIGIN] [--url URL] [--fixture ID] [--verbose]
 
   --all                Run eligible suites in order. Excludes interactive browsers.
   --id ID              Run a named suite or a unique scenario.
   --origin ORIGIN      App origin for direct HTTP and existing-app browser suites.
+  --local CONTAINER_ID  Deploy and replay inside a prepared Linux DevPod instead.
   --auth-origin ORIGIN HTTP login origin. Defaults to the app origin.
   --url, --fixture  Bind verified or managed suites.
   --verbose            Include step results.
@@ -33,6 +34,7 @@ pub enum Command {
 pub struct ExecuteArgs {
     pub selector: Selector,
     pub bindings: Bindings,
+    pub local: Option<String>,
     pub verbose: bool,
 }
 
@@ -98,6 +100,7 @@ fn describe(flags: &[&str]) -> Result<describe::Request, &'static str> {
 fn execute(flags: &[&str]) -> Result<ExecuteArgs, &'static str> {
     let mut selector = None;
     let mut bindings = Bindings::default();
+    let mut local = None;
     let mut verbose = false;
     let mut flags = flags.iter().copied();
     while let Some(flag) = flags.next() {
@@ -110,6 +113,7 @@ fn execute(flags: &[&str]) -> Result<ExecuteArgs, &'static str> {
                 verbose = true;
                 continue;
             }
+            "--local" => &mut local,
             "--origin" => &mut bindings.origin,
             "--auth-origin" => &mut bindings.auth_origin,
             "--url" => &mut bindings.url,
@@ -120,7 +124,22 @@ fn execute(flags: &[&str]) -> Result<ExecuteArgs, &'static str> {
             return Err("each binding option can appear only once");
         }
     }
+    if let Some(id) = &local {
+        if !(12..=64).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("--local requires a Docker container ID (12 to 64 hex digits)");
+        }
+        if bindings.origin.is_some()
+            || bindings.auth_origin.is_some()
+            || bindings.url.is_some()
+            || bindings.fixture.is_some()
+        {
+            return Err(
+                "--local cannot be combined with --origin, --auth-origin, --url or --fixture",
+            );
+        }
+    }
     Ok(ExecuteArgs {
+        local,
         selector: selector.ok_or("expected --all or --id ID")?,
         bindings,
         verbose,

@@ -44,6 +44,23 @@ fn dispatch(command: Command) -> Result<u8, &'static str> {
 }
 
 fn execute(args: ExecuteArgs) -> Result<u8, &'static str> {
+    if let Some(id) = &args.local {
+        let mut local = std::process::Command::new("python3");
+        local.args(["-I", "-c", include_str!("local.py"), id]);
+        match &args.selector {
+            matato_testing::contract::Selector::All => local.arg("--all"),
+            matato_testing::contract::Selector::Id(id) => local.args(["--id", id]),
+        };
+        if args.verbose {
+            local.arg("--verbose");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            eprintln!("Cannot start local replay: {}", local.exec());
+        }
+        return Err("--local requires Linux and Python 3");
+    }
     let request = ExecuteRequest {
         root: ".".into(),
         selector: args.selector,

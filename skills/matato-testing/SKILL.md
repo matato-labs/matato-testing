@@ -14,6 +14,10 @@ disable-model-invocation: true
 4. For browser suites, follow [Browser testing](#browser-testing).
 5. Give the user `matato-testing describe --id <id>` for offline review and a separate execute command with the required binding. Use `matato-testing describe --suites` to list named suites or `matato-testing describe --scenarios` to list scenario IDs across the catalog. Report blockers. Do not run or verify the suite during planning.
 
+### Local DevPod deployment
+
+When the user selects local deployment, plan for `execute --local <container-id>`, not a host `--origin`. Read the project's build and startup commands. Write or reuse `.matato-testing/local.sh` and list the required project-relative inputs in `.matato-testing/local.files`. Follow the [local script contract](../../docs/devpod.md). Use only synthetic state and dependencies already staged or prepared in the image. Never copy credentials, use production targets, or install software on the host. Keep commands out of `suite.json`. Show the script and file list for review; do not deploy during planning.
+
 ### Browser testing
 
 1. **Get authorization for a walkthrough.** Planning stays offline. Ask the user to authorize a separate Playwright CLI walkthrough on a confirmed disposable instance. Agree on allowed origins, data changes, and cleanup. Do not infer authorization from a URL or a plan request. Before opening the browser, confirm that the walkthrough environment blocks traffic outside the allowed origins, including redirects and requests the app starts. If authorization or network isolation is missing, skip step 2. Use selectors confirmed from source or supplied by the user, and mark the draft as unverified in a browser.
@@ -23,6 +27,6 @@ disable-model-invocation: true
 
 ## Execute
 
-1. Only on explicit request, run `matato-testing execute --id <id>` from the project directory containing `.matato-testing/` with its [required binding](../../docs/cli.md#execute). For direct HTTP or WebSocket, pass the confirmed app origin with `--origin`. Use `--auth-origin` only for a separately confirmed endpoint login service. For an explicit bulk request, use `--all` instead of `--id <id>`. Bulk replay runs eligible suites sequentially and excludes interactive browser suites. Use trusted suites. Do not replan, edit, or retry.
+1. Only on explicit request, run `matato-testing execute --id <id>` from the project directory containing `.matato-testing/` with its [required binding](../../docs/cli.md#execute). For a reviewed DevPod deployment, pass the user's container ID with `--local`. Otherwise, for direct HTTP or WebSocket, pass the confirmed app origin with `--origin`. Use `--auth-origin` only for a separately confirmed endpoint login service. For an explicit bulk request, use `--all` instead of `--id <id>`. Bulk replay runs eligible suites sequentially and excludes interactive browser suites. Use trusted suites. Do not replan, edit, or retry.
 2. For browser replay against an existing instance, set `MATATO_BROWSER_SCREENSHOTS=1` only if you confirmed that the app displays synthetic data. Managed fixtures capture step screenshots by default.
 3. Report the verdict and the `latest.json` path if the CLI saved the current result. Include the `Screenshot report` path if the CLI printed one. Leave the numbered PNG files in the run folder for the user to review and delete. Do not use an older report after a save failure.
