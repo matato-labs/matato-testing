@@ -41,7 +41,7 @@ Direct replay uses the same isolated Chromium and bounded HTTP gateway as manage
 
 ## Use a managed fixture
 
-Set `fixture` to the operator's fixture ID. Only the operator policy sets the target; a runtime origin cannot redirect it. See the [synthetic CRUD manifest](../crates/matato-testing/tests/fixtures/browser/crud.json) and the [operator policy](#operator-fixture-policy).
+Set `fixture` to the operator's fixture ID. Only the operator policy sets the target; a runtime origin cannot redirect it. See the [synthetic CRUD manifest](https://github.com/matato-labs/matato-testing/blob/main/crates/matato-testing/tests/fixtures/browser/crud.json) and the [operator policy](#operator-fixture-policy).
 
 ## Steps for both targets
 
