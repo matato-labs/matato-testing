@@ -20,6 +20,7 @@ use std::{
 
 pub use catalog::Selection;
 pub(crate) use catalog::{lookup, suite_dir, suite_ids};
+pub(crate) use load::real_path;
 pub(crate) use load::{
     Binding, Inputs, Kind, SavedManifest, normalized, preflight, validate_candidate,
     verified_candidate,

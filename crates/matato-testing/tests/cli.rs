@@ -155,6 +155,22 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
         assert!(fixture.0.try_wait().unwrap().is_none());
         assert_carts_removed(&url);
     }
+
+    // The last run selected only order.accepted and failed. Do not reuse the
+    // earlier passing verdict for the other branch. Rendering must be offline.
+    let rendered = cli(&["report"]);
+    assert!(rendered.status.success(), "{rendered:?}");
+    let map = results.join("run-map.html");
+    let html = fs::read_to_string(&map).unwrap();
+    assert!(html.contains(previous_run.as_str().unwrap()));
+    assert!(html.contains("Failed · order.accepted"));
+    assert!(html.contains("Not run · order.payment-declined"));
+    assert!(html.contains("Failing step · checkout"));
+    fs::remove_file(results.join("latest.json")).unwrap();
+    assert!(cli(&["report"]).status.success());
+    let refreshed = fs::read_to_string(map).unwrap();
+    assert!(refreshed.contains("No saved run"));
+    assert!(!refreshed.contains(previous_run.as_str().unwrap()));
 }
 
 fn commit_manifests(project: &Path) {

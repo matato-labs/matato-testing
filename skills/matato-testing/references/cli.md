@@ -8,6 +8,10 @@ Save declarative HTTP, WebSocket, or interactive browser scenarios in `suite.jso
 2. Put the extracted `matato-testing` binary in a directory on `PATH`, or make sure the Cargo binary directory is on `PATH` if you installed from source. Run from the project directory containing `.matato-testing/`. Git and commits are optional. The project can be a subdirectory of a repository.
 3. To use Pi, trust and load the package with `pi -e /absolute/path/to/matato-testing`. Ignore `.matato-testing/results/` in the project.
 
+## Open a suite run map
+
+Run `matato-testing report` from the directory containing `.matato-testing/`. Open the printed `.matato-testing/results/run-map.html` file and select a suite. The map shows its declared paths and the verdicts from `latest.json`. Without a saved result, it shows declarations only. Run the command again to refresh the same file. It does not execute tests, contact a target, or require Node.js.
+
 ## Write an HTTP suite
 
 1. Use `/matato-testing plan <request>` in Pi, or write [one HTTP config per scenario](http-suites.md) at `.matato-testing/scenarios/<scenario-id>/suite.json`.

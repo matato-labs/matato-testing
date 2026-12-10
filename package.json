@@ -7,6 +7,6 @@
   },
   "pi": {
     "extensions": ["./extensions/matato-testing.ts"],
-    "skills": ["./skills/matato-testing"]
+    "skills": ["./skills/matato-testing", "./skills/behavior-map"]
   }
 }

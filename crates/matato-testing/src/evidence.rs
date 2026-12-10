@@ -514,7 +514,7 @@ fn attachment_name(number: u64) -> String {
 mod png;
 use png::png;
 mod latest;
-pub(crate) use latest::replace_latest;
+pub(crate) use latest::{replace_latest, replace_run_map};
 
 #[cfg(target_os = "linux")]
 mod storage;
