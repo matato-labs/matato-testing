@@ -2,6 +2,15 @@ use super::{Kind, Selection, load, manifest_parts, validate_id};
 use serde::Deserialize;
 use std::path::Path;
 
+pub(crate) fn declared_paths(
+    root: &Path,
+    id: &str,
+) -> Result<Vec<serde_json::Value>, &'static str> {
+    let (bytes, _) = load::manifest(root, id)?;
+    let (_, _, scenarios) = manifest_parts(&bytes, id)?;
+    Ok(scenarios)
+}
+
 pub(crate) struct Review {
     pub suite: String,
     pub scenarios: Vec<Scenario>,

@@ -3,6 +3,8 @@
 //! Git snapshots follow Git status, not a lock or an attestation.
 //! Local report writes do not promise power-loss durability.
 
+pub mod map;
+
 use crate::contract::{Cleanup, Revision, Status};
 use std::{
     env,

@@ -16,7 +16,7 @@ pub(crate) fn normalized(path: &str) -> bool {
         && !path.split('/').any(|part| matches!(part, "" | "." | ".."))
 }
 
-pub(super) fn real_path(root: &Path, relative: &str, directory: bool) -> io::Result<PathBuf> {
+pub(crate) fn real_path(root: &Path, relative: &str, directory: bool) -> io::Result<PathBuf> {
     if !normalized(relative) {
         return Err(io::Error::other("expected normalized relative path"));
     }

@@ -1,5 +1,5 @@
 #[cfg(unix)]
-pub(crate) use unix::replace_latest;
+pub(crate) use unix::{replace_latest, replace_run_map};
 
 #[cfg(unix)]
 mod unix {
@@ -55,6 +55,14 @@ mod unix {
         id: &str,
         bytes: &[u8],
     ) -> Result<PathBuf, ReportError> {
+        replace(root, id, bytes, c"latest.json")
+    }
+
+    pub(crate) fn replace_run_map(root: &Path, bytes: &[u8]) -> Result<PathBuf, ReportError> {
+        replace(root, &crate::report::new_run_id()?, bytes, c"run-map.html")
+    }
+
+    fn replace(root: &Path, id: &str, bytes: &[u8], name: &CStr) -> Result<PathBuf, ReportError> {
         if !crate::contract::is_hex_id(id, 32) {
             return Err(ReportError::InvalidRunId);
         }
@@ -70,7 +78,7 @@ mod unix {
                     dir.as_raw_fd(),
                     temp.as_ptr(),
                     dir.as_raw_fd(),
-                    c"latest.json".as_ptr(),
+                    name.as_ptr(),
                 )
             };
             if result == 0 {
@@ -92,8 +100,18 @@ mod unix {
         {
             return Err(ReportError::WriteReport);
         }
-        Ok(root.join(".matato-testing/results/latest.json"))
+        Ok(root
+            .join(".matato-testing/results")
+            .join(name.to_str().expect("static ASCII filename")))
     }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn replace_run_map(
+    _: &std::path::Path,
+    _: &[u8],
+) -> Result<std::path::PathBuf, crate::report::ReportError> {
+    Err(crate::report::ReportError::UnsupportedPlatform)
 }
 
 #[cfg(not(unix))]

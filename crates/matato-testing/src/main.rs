@@ -39,6 +39,11 @@ fn dispatch(command: Command) -> Result<u8, &'static str> {
             print!("{}", describe::run(Path::new("."), request)?);
             Ok(0)
         }
+        Command::Report => {
+            let path = report::map::generate(Path::new("."))?;
+            println!("Suite run map: {}", path.display());
+            Ok(0)
+        }
         Command::Execute(args) => execute(args),
     }
 }

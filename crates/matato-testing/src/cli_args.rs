@@ -23,12 +23,14 @@ const EXECUTE: &str = "  matato-testing execute (--all | --id ID) [--origin ORIG
   --verbose            Include step results.
 
   Example: matato-testing execute --id web-settings --origin http://localhost:4001";
-pub const USAGE: &[&str] = &[DESCRIBE, EXECUTE];
+const REPORT: &str = "  matato-testing report\n\n  Write the offline suite run map to .matato-testing/results/run-map.html.";
+pub const USAGE: &[&str] = &[DESCRIBE, EXECUTE, REPORT];
 
 pub enum Command {
     Help(&'static [&'static str]),
     Describe(describe::Request),
     Execute(ExecuteArgs),
+    Report,
 }
 
 pub struct ExecuteArgs {
@@ -43,10 +45,13 @@ pub fn parse(args: &[&str]) -> Result<Command, &'static str> {
         ["-h" | "--help"] => Ok(Command::Help(USAGE)),
         ["describe"] | ["describe", "-h" | "--help"] => Ok(Command::Help(&[DESCRIBE])),
         ["execute"] | ["execute", "-h" | "--help"] => Ok(Command::Help(&[EXECUTE])),
+        ["report"] => Ok(Command::Report),
+        ["report", "-h" | "--help"] => Ok(Command::Help(&[REPORT])),
+        ["report", ..] => Err("unexpected report argument"),
         ["describe", "--suites"] => Ok(Command::Describe(describe::Request::Suites)),
         ["describe", flags @ ..] => describe(flags).map(Command::Describe),
         ["execute", flags @ ..] => execute(flags).map(Command::Execute),
-        _ => Err("expected describe or execute"),
+        _ => Err("expected describe, execute, or report"),
     }
 }
 

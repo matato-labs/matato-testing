@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Suite run map</title><style>{{css}}</style></head>
+<body><main>
+<header><div><h1>Suite run map</h1><p>{{provenance}}</p></div>{{verdict}}</header>
+<div class="workspace"><nav aria-label="Suite index"><h2>Suites <span>{{count}}</span></h2>{{index}}</nav><article aria-label="Workflow graphs">{{graphs}}</article></div>
+</main><script>
+function selectSuite(){
+  const links=[...document.querySelectorAll('nav a')];
+  const active=links.find(a=>a.hash===location.hash)||links[0];
+  if(!active)return;
+  for(const a of links){const on=a===active;a.setAttribute('aria-current',on?'true':'false');document.getElementById(a.hash.slice(1)).hidden=!on;}
+}
+selectSuite();addEventListener('hashchange',selectSuite);
+</script></body></html>
