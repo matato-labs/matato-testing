@@ -534,6 +534,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "tokio",
  "tracing",

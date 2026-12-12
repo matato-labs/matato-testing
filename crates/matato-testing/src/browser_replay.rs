@@ -598,6 +598,9 @@ async fn capture(
     key: &StepKey,
     evidence: &mut Evidence,
 ) -> Artifact {
+    if !evidence.screenshots_enabled {
+        return Artifact::Missing(MissingReason::NotApplicable);
+    }
     if runtime::is_cancelled() {
         return Artifact::Missing(MissingReason::NotAttempted);
     }

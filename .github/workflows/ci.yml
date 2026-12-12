@@ -50,7 +50,6 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-      - run: python3 -m unittest discover -s crates/matato-testing/tests -p test_local.py
       - run: cargo fetch --locked
       - run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 

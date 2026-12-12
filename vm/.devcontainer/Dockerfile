@@ -1,7 +1,7 @@
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash build-essential ca-certificates curl git python3 unzip xz-utils zip \
+    bash build-essential ca-certificates curl git unzip xz-utils zip \
     && rm -rf /var/lib/apt/lists/*
 # x86_64 matches the published Linux MatatoTesting binary.
 RUN curl -fsSL https://github.com/jdx/mise/releases/download/v2026.12.3/mise-v2026.12.3-linux-x64.tar.gz \

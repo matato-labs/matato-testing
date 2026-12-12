@@ -12,7 +12,7 @@ const DESCRIBE: &str = "  matato-testing describe (--all | --id ID) [--scenarios
   --id ID      Describe a named suite or a unique scenario.
   --scenarios  Print only scenario IDs, one per line.
   --suites     Print only named suite IDs, one per line.";
-const EXECUTE: &str = "  matato-testing execute (--all | --id ID) [--origin ORIGIN | --local CONTAINER_ID] [--auth-origin ORIGIN] [--url URL] [--fixture ID] [--verbose]
+const EXECUTE: &str = "  matato-testing execute (--all | --id ID) [--origin ORIGIN | --local CONTAINER_ID] [--auth-origin ORIGIN] [--url URL] [--fixture ID] [--no-screenshots] [--verbose]
 
   --all                Run eligible suites in order. Excludes interactive browsers.
   --id ID              Run a named suite or a unique scenario.
@@ -20,6 +20,7 @@ const EXECUTE: &str = "  matato-testing execute (--all | --id ID) [--origin ORIG
   --local CONTAINER_ID  Deploy and replay inside a prepared Linux DevPod instead.
   --auth-origin ORIGIN HTTP login origin. Defaults to the app origin.
   --url, --fixture  Bind verified or managed suites.
+  --no-screenshots     Skip browser screenshots for this run.
   --verbose            Include step results.
 
   Example: matato-testing execute --id web-settings --origin http://localhost:4001";
@@ -38,6 +39,7 @@ pub struct ExecuteArgs {
     pub bindings: Bindings,
     pub local: Option<String>,
     pub verbose: bool,
+    pub screenshots: bool,
 }
 
 pub fn parse(args: &[&str]) -> Result<Command, &'static str> {
@@ -102,11 +104,26 @@ fn describe(flags: &[&str]) -> Result<describe::Request, &'static str> {
     }
 }
 
+fn validate_local(id: &str, bindings: &Bindings) -> Result<(), &'static str> {
+    if !(12..=64).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("--local requires a Docker container ID (12 to 64 hex digits)");
+    }
+    if bindings.origin.is_some()
+        || bindings.auth_origin.is_some()
+        || bindings.url.is_some()
+        || bindings.fixture.is_some()
+    {
+        return Err("--local cannot be combined with --origin, --auth-origin, --url or --fixture");
+    }
+    Ok(())
+}
+
 fn execute(flags: &[&str]) -> Result<ExecuteArgs, &'static str> {
     let mut selector = None;
     let mut bindings = Bindings::default();
     let mut local = None;
     let mut verbose = false;
+    let mut screenshots = true;
     let mut flags = flags.iter().copied();
     while let Some(flag) = flags.next() {
         let slot = match flag {
@@ -116,6 +133,10 @@ fn execute(flags: &[&str]) -> Result<ExecuteArgs, &'static str> {
             }
             "--verbose" if !verbose => {
                 verbose = true;
+                continue;
+            }
+            "--no-screenshots" if screenshots => {
+                screenshots = false;
                 continue;
             }
             "--local" => &mut local,
@@ -130,23 +151,13 @@ fn execute(flags: &[&str]) -> Result<ExecuteArgs, &'static str> {
         }
     }
     if let Some(id) = &local {
-        if !(12..=64).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("--local requires a Docker container ID (12 to 64 hex digits)");
-        }
-        if bindings.origin.is_some()
-            || bindings.auth_origin.is_some()
-            || bindings.url.is_some()
-            || bindings.fixture.is_some()
-        {
-            return Err(
-                "--local cannot be combined with --origin, --auth-origin, --url or --fixture",
-            );
-        }
+        validate_local(id, &bindings)?;
     }
     Ok(ExecuteArgs {
         local,
         selector: selector.ok_or("expected --all or --id ID")?,
         bindings,
         verbose,
+        screenshots,
     })
 }

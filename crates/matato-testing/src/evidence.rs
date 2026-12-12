@@ -381,6 +381,7 @@ pub use crate::report::{ReportError, new_run_id};
 pub struct Evidence {
     pub(crate) run_id: String,
     dir: Option<storage::RunDir>,
+    pub(crate) screenshots_enabled: bool,
     screenshot_root: Option<std::path::PathBuf>,
     owner: Arc<()>,
     pub(crate) steps: Vec<StepEvidence>,
@@ -402,19 +403,20 @@ impl Evidence {
         }
         Ok(Self {
             dir: Some(storage::RunDir::open(root, run_id)?),
-            ..Self::transient(run_id)
+            ..Self::transient(run_id, true)
         })
     }
 
-    pub(crate) fn for_execution(root: &Path, run_id: &str) -> Self {
+    pub(crate) fn for_execution(root: &Path, run_id: &str, screenshots_enabled: bool) -> Self {
         Self {
             screenshot_root: Some(root.into()),
-            ..Self::transient(run_id)
+            ..Self::transient(run_id, screenshots_enabled)
         }
     }
 
-    fn transient(run_id: &str) -> Self {
+    fn transient(run_id: &str, screenshots_enabled: bool) -> Self {
         Self {
+            screenshots_enabled,
             run_id: run_id.into(),
             dir: None,
             screenshot_root: None,
@@ -455,6 +457,9 @@ impl Evidence {
     /// The adapter must confirm fixture/viewport safety and mask sensitive content first.
     /// This validates a bounded PNG container; it does not inspect pixels for secrets.
     pub fn screenshot(&mut self, key: &StepKey, sanitized_png: &[u8]) -> Artifact {
+        if !self.screenshots_enabled {
+            return Artifact::Missing(MissingReason::NotApplicable);
+        }
         let len = sanitized_png.len();
         if len > SCREENSHOT_LIMIT
             || self.screenshot_bytes + len > SCREENSHOT_TOTAL
