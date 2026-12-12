@@ -15,8 +15,7 @@ pub(super) fn execute(id: &str, args: &ExecuteArgs) -> io::Result<u8> {
     // SAFETY: this CLI branch owns the process and sets the mask before starting any work.
     unsafe { libc::umask(0o077) };
     let root = env::current_dir()?;
-    let docker = Docker::new(id);
-    docker.inspect()?;
+    let docker = Docker::inspect(id)?;
     if !root.join(DEPLOY).is_file() {
         return Err(io::Error::other(
             "missing .matato-testing/local.sh; plan and review local deployment first",
@@ -31,7 +30,7 @@ pub(super) fn execute(id: &str, args: &ExecuteArgs) -> io::Result<u8> {
     result
 }
 
-fn replay(docker: &Docker<'_>, root: &Path, args: &ExecuteArgs) -> io::Result<u8> {
+fn replay(docker: &Docker, root: &Path, args: &ExecuteArgs) -> io::Result<u8> {
     if runtime::is_cancelled() {
         return Err(io::Error::other("cancelled"));
     }
@@ -52,7 +51,7 @@ fn replay(docker: &Docker<'_>, root: &Path, args: &ExecuteArgs) -> io::Result<u8
     result
 }
 
-fn run_suite(docker: &Docker<'_>, root: &Path, args: &ExecuteArgs) -> io::Result<u8> {
+fn run_suite(docker: &Docker, root: &Path, args: &ExecuteArgs) -> io::Result<u8> {
     let mut command = vec!["matato-testing", "execute", "--origin", ORIGIN];
     match &args.selector {
         Selector::All => command.push("--all"),

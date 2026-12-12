@@ -22,37 +22,37 @@ const WORK: &str = "/tmp/matato-testing-active";
 const REPORT_LIMIT: usize = 24 * 1024 * 1024;
 const POLL: Duration = Duration::from_millis(25);
 
-pub(super) struct Docker<'a> {
-    id: &'a str,
+pub(super) struct Docker {
+    id: String,
     uncertain: Cell<bool>,
 }
 
-impl<'a> Docker<'a> {
-    pub(super) fn new(id: &'a str) -> Self {
-        Self {
+impl Docker {
+    pub(super) fn inspect(requested: &str) -> io::Result<Self> {
+        let mut cmd = docker();
+        cmd.args(["container", "inspect", requested]);
+        let mut meta = Vec::new();
+        capture(cmd, &mut meta, 4 * 1024 * 1024, 15, true)?;
+        let id = validate_metadata(&meta, requested)?;
+        // Use the full inspected ID so Docker never resolves the user input again.
+        Ok(Self {
             id,
             uncertain: Cell::new(false),
-        }
+        })
     }
 
     fn guest(&self, argv: &[&str]) -> Command {
         let mut command = docker();
-        command.args(["exec", "-i", "-w", WORK, self.id]).args(argv);
         command
-    }
-
-    pub(super) fn inspect(&self) -> io::Result<()> {
-        let mut cmd = docker();
-        cmd.args(["container", "inspect", self.id]);
-        let mut meta = Vec::new();
-        capture(cmd, &mut meta, 4 * 1024 * 1024, 15, true)?;
-        validate_metadata(&meta)
+            .args(["exec", "-i", "-w", WORK, &self.id])
+            .args(argv);
+        command
     }
 
     pub(super) fn reserve(&self) -> io::Result<()> {
         check_cancel(true)?;
         let mut cmd = docker();
-        cmd.args(["exec", self.id, "mkdir", "-m", "700", WORK]);
+        cmd.args(["exec", &self.id, "mkdir", "-m", "700", WORK]);
         // Once started, obtain the mkdir result even if cancellation arrives. Only a
         // confirmed owner may remove this directory.
         checked(
@@ -112,7 +112,7 @@ impl<'a> Docker<'a> {
         let launch = r#"echo $$ > "$1" && shift && exec timeout -k 5 "$@""#;
         let mut cmd = docker();
         cmd.args([
-            "exec", "-w", WORK, self.id, "bash", "-c", launch, "--", &pidfile,
+            "exec", "-w", WORK, &self.id, "bash", "-c", launch, "--", &pidfile,
         ])
         .arg(seconds.to_string())
         .args(argv);
@@ -164,6 +164,7 @@ impl<'a> Docker<'a> {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Metadata {
+    id: String,
     state: State,
     host_config: HostConfig,
     mounts: Vec<Mount>,
@@ -185,8 +186,16 @@ struct Mount {
     kind: String,
 }
 
-fn validate_metadata(bytes: &[u8]) -> io::Result<()> {
+fn validate_metadata(bytes: &[u8], requested: &str) -> io::Result<String> {
     let [meta]: [Metadata; 1] = serde_json::from_slice(bytes)?;
+    if meta.id.len() != 64
+        || !meta.id.bytes().all(|b| b.is_ascii_hexdigit())
+        || !meta.id.starts_with(&requested.to_ascii_lowercase())
+    {
+        return Err(io::Error::other(
+            "Docker inspection did not return a matching full container ID",
+        ));
+    }
     if !meta.state.running || meta.host_config.network_mode != "none" {
         return Err(io::Error::other(
             "--local needs a running, network-isolated container (--network=none)",
@@ -197,7 +206,7 @@ fn validate_metadata(bytes: &[u8]) -> io::Result<()> {
             "--local refuses privileged containers and host bind mounts; use the vm/ template",
         ));
     }
-    Ok(())
+    Ok(meta.id)
 }
 
 fn docker() -> Command {

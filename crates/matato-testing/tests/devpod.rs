@@ -26,10 +26,13 @@ fn local_replay_refuses_unsafe_or_incomplete_inspection_before_reserving() {
         "#!/bin/sh\nif [ \"$1 $2\" = 'container inspect' ]; then printf '%s' \"$INSPECT\"; else touch reserved; exit 1; fi\n",
     );
     let isolated = json!([{
+        "Id": "0123456789ab0123456789ab0123456789ab0123456789ab0123456789ab0123",
         "State": { "Running": true }, "HostConfig": { "NetworkMode": "none", "Privileged": false },
         "Mounts": []
     }]);
     for (field, unsafe_value, reason) in [
+        ("/0/Id", json!("0123456789ab"), "matching full container ID"),
+        ("/0/Id", json!("f".repeat(64)), "matching full container ID"),
         ("/0/State/Running", json!(false), "running"),
         (
             "/0/HostConfig/NetworkMode",
@@ -66,11 +69,16 @@ fn local_replay_refuses_unsafe_or_incomplete_inspection_before_reserving() {
 const DOCKER: &str = r#"#!/bin/sh
 set -eu
 if [ "$1" = container ]; then
-  echo '[{"State":{"Running":true},"HostConfig":{"NetworkMode":"none","Privileged":false},"Mounts":[]}]'
+  [ "$*" = "container inspect 0123456789ab" ]
+  echo '[{"Id":"0123456789ab0123456789ab0123456789ab0123456789ab0123456789ab0123","State":{"Running":true},"HostConfig":{"NetworkMode":"none","Privileged":false},"Mounts":[]}]'
   exit
 fi
 [ "$1" = exec ]; shift
-while [ "$1" != 0123456789ab ]; do shift; done; shift
+if [ "$1" = -i ]; then shift; fi
+if [ "$1" = -w ]; then
+  [ "$2" = /tmp/matato-testing-active ]; shift 2
+fi
+[ "$1" = 0123456789ab0123456789ab0123456789ab0123456789ab0123456789ab0123 ]; shift
 case "$1" in
   mkdir) exec mkdir -m 700 "$GUEST" ;;
   rm) exec rm -r "$GUEST" ;;
