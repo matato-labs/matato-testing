@@ -22,8 +22,8 @@ pub fn install_ctrl_c_handler() -> Result<(), String> {
     Err("signal handling requires Linux".into())
 }
 
-#[cfg(feature = "browser")]
-pub(crate) fn install_interactive_handlers() -> Result<(), String> {
+/// Allow bounded cleanup on SIGINT and SIGTERM during supervised replay.
+pub fn install_shutdown_handlers() -> Result<(), String> {
     install_ctrl_c_handler()?;
     #[cfg(target_os = "linux")]
     return install_handler(libc::SIGTERM);

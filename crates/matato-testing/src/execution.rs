@@ -21,6 +21,7 @@ pub struct ExecuteRequest {
     pub root: PathBuf,
     pub selector: Selector,
     pub bindings: Bindings,
+    pub screenshots: bool,
 }
 
 pub struct Execution {
@@ -264,12 +265,16 @@ pub fn run_with_progress(
     verbose: bool,
     progress: impl Fn(&SafeLabel, &SafeScenarioResult) + Sync,
 ) -> Result<Output, &'static str> {
+    let screenshots = request.screenshots;
     let execution = Execution::open(request)?;
     run_report(
         &execution.root,
         &execution.run_id,
         execution.selector.label(),
-        ReportKind::Latest { verbose },
+        ReportKind::Latest {
+            verbose,
+            screenshots,
+        },
         |run, evidence| {
             let schedule = execution.execute(|suite| dispatch(suite, evidence, &progress));
             match schedule {
@@ -367,7 +372,7 @@ fn candidate_diagnostic(
 }
 
 enum ReportKind {
-    Latest { verbose: bool },
+    Latest { verbose: bool, screenshots: bool },
     Verification,
 }
 
@@ -380,7 +385,9 @@ fn run_report(
 ) -> Result<Output, &'static str> {
     let started = Instant::now();
     let mut evidence = match kind {
-        ReportKind::Latest { .. } => Evidence::for_execution(root, run_id),
+        ReportKind::Latest { screenshots, .. } => {
+            Evidence::for_execution(root, run_id, screenshots)
+        }
         ReportKind::Verification => Evidence::open(root, run_id)
             .map_err(|_| "could not create a fresh report directory; no replay attempted")?,
     };
@@ -398,7 +405,7 @@ fn run_report(
     perform(&mut run, &mut evidence);
     run.end_revision = report::safe_revision(root).ok();
     run.elapsed = started.elapsed();
-    let summary = if matches!(kind, ReportKind::Latest { verbose: true }) {
+    let summary = if matches!(kind, ReportKind::Latest { verbose: true, .. }) {
         report::terminal_run(&run, Some(&evidence))
     } else {
         report::terminal_overview(&run, Some(&evidence))

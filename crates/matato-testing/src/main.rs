@@ -1,4 +1,6 @@
 mod cli_args;
+#[cfg(target_os = "linux")]
+mod local;
 
 use cli_args::{Command, ExecuteArgs};
 use matato_testing::{
@@ -49,27 +51,20 @@ fn dispatch(command: Command) -> Result<u8, &'static str> {
 }
 
 fn execute(args: ExecuteArgs) -> Result<u8, &'static str> {
-    if let Some(id) = &args.local {
-        let mut local = std::process::Command::new("python3");
-        local.args(["-I", "-c", include_str!("local.py"), id]);
-        match &args.selector {
-            matato_testing::contract::Selector::All => local.arg("--all"),
-            matato_testing::contract::Selector::Id(id) => local.args(["--id", id]),
-        };
-        if args.verbose {
-            local.arg("--verbose");
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            eprintln!("Cannot start local replay: {}", local.exec());
-        }
-        return Err("--local requires Linux and Python 3");
+    if let Some(_id) = &args.local {
+        #[cfg(target_os = "linux")]
+        return Ok(local::execute(_id, &args).unwrap_or_else(|error| {
+            eprintln!("Local replay did not complete: {error}");
+            3
+        }));
+        #[cfg(not(target_os = "linux"))]
+        return Err("--local requires Linux");
     }
     let request = ExecuteRequest {
         root: ".".into(),
         selector: args.selector,
         bindings: args.bindings,
+        screenshots: args.screenshots,
     };
     let first = AtomicBool::new(true);
     let output = execution::run_with_progress(request, args.verbose, |suite, scenario| {

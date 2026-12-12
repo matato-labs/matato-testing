@@ -35,7 +35,6 @@ use tokio::time::{sleep, timeout};
 pub(super) struct Session {
     target: Arc<Destination>,
     run_id: Option<String>,
-    screenshots: bool,
     traffic: Arc<Traffic>,
     context: Option<BrowserContext>,
     page: Option<Page>,
@@ -45,12 +44,9 @@ pub(super) struct Session {
 
 impl Session {
     pub fn new(target: Arc<Destination>, run_id: Option<&str>) -> Self {
-        let screenshots = run_id.is_some()
-            || std::env::var_os("MATATO_BROWSER_SCREENSHOTS").is_some_and(|value| value == "1");
         Self {
             target,
             run_id: run_id.map(str::to_owned),
-            screenshots,
             traffic: Arc::default(),
             context: None,
             page: None,
@@ -174,9 +170,6 @@ impl Session {
         key: &StepKey,
         evidence: &mut Evidence,
     ) -> Artifact {
-        if !self.screenshots {
-            return Artifact::Missing(MissingReason::NotApplicable);
-        }
         let Some(page) = &self.page else {
             return Artifact::Missing(MissingReason::NotAttempted);
         };

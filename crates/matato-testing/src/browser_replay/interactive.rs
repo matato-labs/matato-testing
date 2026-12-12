@@ -56,7 +56,7 @@ impl Runner {
         if !cfg!(target_os = "linux") {
             return Err(unavailable);
         }
-        runtime::install_interactive_handlers().map_err(|_| Diagnostic::SupervisionFailed)?;
+        runtime::install_shutdown_handlers().map_err(|_| Diagnostic::SupervisionFailed)?;
         let target = match &suite.target {
             Target::Managed(fixture) => {
                 let path = env::var_os("MATATO_INTERACTIVE_FIXTURE_POLICY")

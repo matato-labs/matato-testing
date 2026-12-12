@@ -29,8 +29,7 @@ fn cli(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_matato-testing"));
     command
         .current_dir(root)
-        .env_remove("MATATO_INTERACTIVE_FIXTURE_POLICY")
-        .env_remove("MATATO_BROWSER_SCREENSHOTS");
+        .env_remove("MATATO_INTERACTIVE_FIXTURE_POLICY");
     command
 }
 
@@ -174,7 +173,6 @@ mod native {
     use super::*;
     use std::{
         net::TcpListener,
-        os::unix::fs::PermissionsExt,
         process::{Child, Stdio},
         thread,
         time::{Duration, Instant},
@@ -199,16 +197,24 @@ mod native {
             let dir = tempfile::tempdir().unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
-            drop(listener);
-            let entry = dir.path().join("crud.py");
-            fs::write(&entry, include_bytes!("fixtures/browser/crud.py")).unwrap();
-            fs::set_permissions(entry, fs::Permissions::from_mode(0o700)).unwrap();
+            let source =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browser/crud.rs");
+            result(
+                Command::new("rustc")
+                    .arg("--edition=2024")
+                    .arg(source)
+                    .arg("-o")
+                    .arg(dir.path().join("crud"))
+                    .output()
+                    .unwrap(),
+                0,
+            );
             Self { dir, origin }
         }
 
         fn existing_app(&self, other: &TcpListener) -> ExistingApp {
             let mut app = ExistingApp(
-                Command::new(self.dir.path().join("crud.py"))
+                Command::new(self.dir.path().join("crud"))
                     .current_dir(self.dir.path())
                     .env_clear()
                     .env("MATATO_TARGET", &self.origin)
@@ -231,7 +237,7 @@ mod native {
 
         fn policy(&self, stop: &str) {
             let command =
-                |action| json!({"program":"crud.py","cwd":".","args":[action],"timeout_ms":3500});
+                |action| json!({"program":"crud","cwd":".","args":[action],"timeout_ms":3500});
             fs::write(self.dir.path().join("policy.json"), json!({
                 "version":1,"fixture":FIXTURE,"ready_path":"/ready",
                 "get":["/","/app.js","/widget","/missing"],"write":{"POST":["/widget"],"PATCH":["/widget"],"DELETE":["/widget"]},
@@ -287,7 +293,7 @@ mod native {
     }
 
     #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
+    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
     fn replays_runtime_origin_without_managing_the_app() {
         let project = Project::new();
         let other = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -302,13 +308,9 @@ mod native {
             json!({"id":"selected-url","action":"assert_url","path":"/saved/row-1?view=saved"}),
         ]);
         save(root, &suite);
-        let execute = |code, screenshots| {
-            let mut command = cli(root);
-            if screenshots {
-                command.env("MATATO_BROWSER_SCREENSHOTS", "1");
-            }
+        let execute = |code, extra: &[&str]| {
             result(
-                command
+                cli(root)
                     .args([
                         "execute",
                         "--id",
@@ -317,12 +319,13 @@ mod native {
                         &origin,
                         "--verbose",
                     ])
+                    .args(extra)
                     .output()
                     .unwrap(),
                 code,
             )
         };
-        let report = execute(0, false);
+        let report = execute(0, &["--no-screenshots"]);
         assert!(!root.join(".matato-testing/results/runs").exists());
         assert!(
             report.contains("persisted-value (replay): pass"),
@@ -343,7 +346,7 @@ mod native {
         steps[8]["text"] = json!("wrong");
         steps[8]["timeout_ms"] = json!(500);
         save(root, &suite);
-        let report = execute(1, true);
+        let report = execute(1, &[]);
         assert!(report.contains("assertion mismatch"));
         assert!(report.contains("Screenshot report: "), "{report}");
         let row: Value =
@@ -360,7 +363,7 @@ mod native {
             {"id":"still-home","action":"assert_url","path":"/"},
         ]);
         save(root, &suite);
-        assert!(execute(2, false).contains("outside the bound origin"));
+        assert!(execute(2, &[]).contains("outside the bound origin"));
         assert_eq!(
             other.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
@@ -372,7 +375,7 @@ mod native {
     }
 
     #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
+    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
     fn replays_crud_twice_with_clean_ownership() {
         let project = Project::new();
         project.policy("stop");
@@ -413,7 +416,7 @@ mod native {
     }
 
     #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
+    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
     fn distinguishes_assertion_mismatch_from_denied_write() {
         let project = Project::new();
         project.policy("stop");
@@ -469,7 +472,7 @@ mod native {
     }
 
     #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
+    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
     fn replays_scoped_spa_reads_with_notifications_offline() {
         let project = Project::new();
         project.policy("stop");
@@ -526,7 +529,7 @@ mod native {
     }
 
     #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
+    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
     fn value_assertions_wait_for_unique_input_and_fail_on_placeholders() {
         let project = Project::new();
         project.policy("stop");
@@ -560,7 +563,7 @@ mod native {
     }
 
     #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
+    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
     fn missing_fixture_page_blocks_instead_of_passing_url_assertion() {
         let project = Project::new();
         project.policy("stop");
@@ -577,7 +580,7 @@ mod native {
     }
 
     #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
+    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
     fn termination_cleans_up_after_an_in_flight_scenario() {
         let project = Project::new();
         project.policy("stop");
@@ -606,7 +609,7 @@ mod native {
     }
 
     #[test]
-    #[ignore = "requires provisioned Linux browser files and Python 3"]
+    #[ignore = "requires provisioned Linux browser files"]
     fn termination_during_fixture_proof_overrides_the_response() {
         let project = Project::new();
         project.policy("stop");
@@ -662,7 +665,7 @@ mod native {
     }
 
     #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium, Linux user namespaces, and Python 3"]
+    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
     fn unsafe_teardown_prevents_later_scenarios_and_replay() {
         let project = Project::new();
         project.policy("unsafe-stop");

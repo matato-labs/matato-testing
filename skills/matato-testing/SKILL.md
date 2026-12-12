@@ -28,5 +28,5 @@ When the user selects local deployment, plan for `execute --local <container-id>
 ## Execute
 
 1. Only on explicit request, run `matato-testing execute --id <id>` from the project directory containing `.matato-testing/` with its [required binding](references/cli.md#execute). For a reviewed DevPod deployment, pass the user's container ID with `--local`. Otherwise, for direct HTTP or WebSocket, pass the confirmed app origin with `--origin`. Use `--auth-origin` only for a separately confirmed endpoint login service. For an explicit bulk request, use `--all` instead of `--id <id>`. Bulk replay runs eligible suites sequentially and excludes interactive browser suites. Use trusted suites. Do not replan, edit, or retry.
-2. For browser replay against an existing instance, set `MATATO_BROWSER_SCREENSHOTS=1` only if you confirmed that the app displays synthetic data. Managed fixtures capture step screenshots by default.
+2. Browser replay captures step screenshots by default. Pass `--no-screenshots` to skip capture, especially if you cannot confirm that the page displays only synthetic data.
 3. Report the verdict and the `latest.json` path if the CLI saved the current result. Include the `Screenshot report` path if the CLI printed one. Leave the numbered PNG files in the run folder for the user to review and delete. Do not use an older report after a save failure.
