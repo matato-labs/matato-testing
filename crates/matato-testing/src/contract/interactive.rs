@@ -154,6 +154,11 @@ pub(crate) fn literal_target(target: &str) -> bool {
     let (path, query) = target
         .split_once('?')
         .map_or((target, None), |(path, query)| (path, Some(query)));
+    // Validate without one final slash, but never turn "//" into a valid root.
+    let path = path
+        .strip_suffix('/')
+        .filter(|base| base.len() > 1)
+        .unwrap_or(path);
     target.len() <= 512 && literal_path(path) && query.is_none_or(literal_query)
 }
 
