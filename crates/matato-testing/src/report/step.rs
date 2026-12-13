@@ -50,7 +50,9 @@ fn render(
         StepPayload::Http { request, response } => {
             http_line(&mut line, request.as_ref(), response.as_ref())
         }
-        StepPayload::WebSocket { action, message } => {
+        StepPayload::WebSocket {
+            action, message, ..
+        } => {
             let _ = write!(line, "; websocket: {action:?}");
             if let Some(message) = message {
                 let _ = write!(line, "; message: {message}");

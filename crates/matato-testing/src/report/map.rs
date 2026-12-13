@@ -1,5 +1,11 @@
 //! Standalone HTML view of current declarations and one saved run. Never replays a suite.
 mod graph;
+mod legacy;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+mod trace;
+use trace::Step;
+pub(super) use trace::traces;
 mod view;
 
 use crate::{
@@ -14,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Status {
     Pass,
@@ -27,6 +33,16 @@ enum Status {
     NoRun,
     #[serde(skip)]
     NoEvidence,
+}
+impl From<evidence::StepStatus> for Status {
+    fn from(value: evidence::StepStatus) -> Self {
+        match value {
+            evidence::StepStatus::Pass => Self::Pass,
+            evidence::StepStatus::Fail => Self::Fail,
+            evidence::StepStatus::Blocked => Self::Blocked,
+            evidence::StepStatus::NotRun => Self::NotRun,
+        }
+    }
 }
 impl Status {
     fn label(self) -> (&'static str, &'static str, &'static str) {
@@ -48,12 +64,22 @@ struct Row {
     status: Status,
     failing_step: Option<String>,
     detail: Option<String>,
+    expected: Option<String>,
+    actual: Option<String>,
+    duration_ms: Option<u64>,
+    steps: Option<Vec<Step>>,
+    #[serde(skip)]
+    legacy: bool,
 }
 #[derive(Deserialize)]
 struct SuiteResult {
     id: String,
     status: Status,
     scenarios: Vec<Row>,
+    duration_ms: Option<u64>,
+    cleanup: Option<String>,
+    #[serde(default)]
+    suite_steps: Vec<Step>,
     diagnostic: Option<String>,
 }
 #[derive(Deserialize)]
@@ -63,6 +89,9 @@ struct Run {
     selector: String,
     status: Status,
     runner_error: Option<String>,
+    duration_ms: Option<u64>,
+    first_issue: Option<String>,
+    omitted_steps: Option<usize>,
     suites: Vec<SuiteResult>,
 }
 #[derive(Deserialize)]
@@ -82,6 +111,9 @@ struct Suite {
     id: String,
     status: Status,
     cases: Vec<Case>,
+    duration_ms: Option<u64>,
+    cleanup: Option<String>,
+    suite_steps: Vec<Step>,
     diagnostic: Option<String>,
 }
 type Error = &'static str;
@@ -93,9 +125,12 @@ fn snapshot(root: &Path) -> Result<Option<Run>, Error> {
         Err(_) => return Err("cannot read latest run snapshot"),
     };
     let bytes = fs::read(path).map_err(|_| "cannot read latest run snapshot")?;
-    let run: Run = serde_json::from_slice(&bytes).map_err(|_| "invalid latest run snapshot")?;
+    let mut run: Run = serde_json::from_slice(&bytes).map_err(|_| "invalid latest run snapshot")?;
     if run.version != 1 || !contract::is_hex_id(&run.run_id, 32) {
         return Err("unsupported latest run snapshot");
+    }
+    if run.omitted_steps.is_none() {
+        legacy::recover(root, &mut run);
     }
     Ok(Some(run))
 }
@@ -134,8 +169,16 @@ fn join(
         _ => Status::NotRun,
     };
     let status = saved.as_ref().map_or(fallback, |s| s.status);
-    let (rows, diagnostic) = saved
-        .map(|s| (s.scenarios, s.diagnostic))
+    let (rows, diagnostic, duration_ms, cleanup, suite_steps) = saved
+        .map(|s| {
+            (
+                s.scenarios,
+                s.diagnostic,
+                s.duration_ms,
+                s.cleanup,
+                s.suite_steps,
+            )
+        })
         .unwrap_or_default();
     let mut rows = unique(rows, |r| &r.id)?;
     let mut paths = Vec::new();
@@ -165,6 +208,9 @@ fn join(
         id,
         status,
         cases: paths,
+        duration_ms,
+        cleanup,
+        suite_steps,
         diagnostic,
     })
 }
@@ -194,6 +240,6 @@ pub fn generate(root: &Path) -> Result<PathBuf, Error> {
         Status::NoEvidence => 2,
         _ => 3,
     });
-    let html = view::render(&suites, run.as_ref());
+    let html = view::render(&root, &suites, run.as_ref());
     evidence::replace_run_map(&root, html.as_bytes()).map_err(|_| "could not save suite run map")
 }

@@ -1,4 +1,4 @@
-pub(super) fn png(mut bytes: &[u8]) -> bool {
+pub(crate) fn png(mut bytes: &[u8]) -> bool {
     let Some(rest) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") else {
         return false;
     };

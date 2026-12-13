@@ -1,9 +1,14 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Suite run map</title><style>{{css}}</style></head>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Suite run map</title><style>{{css}}</style></head>
 <body><main>
-<header><div><h1>Suite run map</h1><p>{{provenance}}</p></div>{{verdict}}</header>
-<div class="workspace"><nav aria-label="Suite index"><h2>Suites <span>{{count}}</span></h2>{{index}}</nav><article aria-label="Workflow graphs">{{graphs}}</article></div>
-</main><script>
+<header><div><h1>Suite run map</h1>{{provenance}}</div>{{verdict}}</header>
+<div class="workspace"><nav aria-label="Suite index"><h2>Suites <span>{{count}}</span></h2>{{index}}</nav><article aria-label="Scenario results">{{graphs}}</article></div>
+</main>
+<dialog aria-labelledby="caption"><div class="line"><strong id="caption"></strong><button autofocus>Close</button></div></dialog>
+<script>
 function selectSuite(){
   const links=[...document.querySelectorAll('nav a')];
   const active=links.find(a=>a.hash===location.hash)||links[0];
@@ -11,4 +16,20 @@ function selectSuite(){
   for(const a of links){const on=a===active;a.setAttribute('aria-current',on?'true':'false');document.getElementById(a.hash.slice(1)).hidden=!on;}
 }
 selectSuite();addEventListener('hashchange',selectSuite);
+const viewer=document.querySelector('dialog');
+const enlarged=new Image();
+enlarged.alt='Enlarged screenshot';
+viewer.append(enlarged);
+viewer.querySelector('button').onclick=()=>viewer.close();
+for(const button of document.querySelectorAll('.preview')){
+  const image=button.querySelector('img');
+  const missing=()=>button.replaceWith('Screenshot unavailable or invalid');
+  image.onerror=missing;
+  if(image.complete&&!image.naturalWidth)missing();
+  button.onclick=()=>{
+    enlarged.src=image.src;
+    document.getElementById('caption').textContent=button.closest('li').querySelector('strong').textContent;
+    viewer.showModal();
+  };
+}
 </script></body></html>

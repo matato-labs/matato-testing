@@ -8,6 +8,7 @@ default = ["browser"]
 browser = ["dep:playwright-rs", "dep:tokio", "dep:tracing"]
 
 [dependencies]
+base64 = "0.23"
 comfy-table = { version = "8.0.1", default-features = false }
 libc = "0.2"
 playwright-rs = { version = "=0.21.1", default-features = false, features = ["ring"], optional = true }
