@@ -98,6 +98,49 @@ fn describes_interactive_suites_without_target_and_rejects_unsupported_steps() {
     assert!(execute(&["--fixture", FIXTURE], 2).contains("invalid or unsupported suite manifest"));
 }
 
+fn directory_steps() -> Value {
+    json!([
+        {"id":"home","action":"navigate","path":"/matato-pi/"},
+        {"id":"home-url","action":"assert_url","path":"/matato-pi/"},
+        {"id":"docs","action":"fresh_context","path":"/matato-pi/docs/?view=all"},
+        {"id":"docs-url","action":"assert_url","path":"/matato-pi/docs/?view=all"}
+    ])
+}
+
+#[test]
+fn interactive_paths_allow_one_trailing_slash_only_on_valid_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut suite = existing_manifest();
+    suite["scenarios"][0]["steps"] = directory_steps();
+    let describe = |suite: &Value| {
+        save(dir.path(), suite);
+        cli(dir.path())
+            .args(["describe", "--id", SCENARIO])
+            .output()
+            .unwrap()
+    };
+    result(describe(&suite), 0);
+    for path in [
+        "//",
+        "//host/",
+        "/a//",
+        "/a//b/",
+        "/./",
+        "/a/../",
+        "/%2e%2e/",
+        "relative/",
+        "/a\\b/",
+        "/a/#fragment",
+        "/a/?x=1&x=2",
+    ] {
+        suite["scenarios"][0]["steps"][0]["path"] = json!(path);
+        assert!(
+            result(describe(&suite), 3).contains("invalid interactive browser manifest"),
+            "{path}"
+        );
+    }
+}
+
 #[test]
 fn existing_app_requires_an_explicit_selection_and_a_runtime_origin() {
     let dir = tempfile::tempdir().unwrap();
@@ -240,7 +283,7 @@ mod native {
                 |action| json!({"program":"crud","cwd":".","args":[action],"timeout_ms":3500});
             fs::write(self.dir.path().join("policy.json"), json!({
                 "version":1,"fixture":FIXTURE,"ready_path":"/ready",
-                "get":["/","/app.js","/widget","/missing"],"write":{"POST":["/widget"],"PATCH":["/widget"],"DELETE":["/widget"]},
+                "get":["/","/app.js","/widget","/missing","/matato-pi/","/matato-pi/docs/?view=all"],"write":{"POST":["/widget"],"PATCH":["/widget"],"DELETE":["/widget"]},
                 "runtime":{"kind":"managed","target":self.origin,"start":command("start"),"readiness":command("ready"),"stop":command(stop)}
             }).to_string()).unwrap();
         }
@@ -560,6 +603,18 @@ mod native {
         }
         let no_writes: &[&str] = &["START", "STOP"];
         project.audit(&[no_writes; 3]);
+    }
+
+    #[test]
+    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
+    fn replays_exact_directory_paths_through_the_gateway() {
+        let project = Project::new();
+        project.policy("stop");
+        let mut suite = manifest();
+        suite["scenarios"][0]["steps"] = directory_steps();
+        save(project.dir.path(), &suite);
+        project.execute(SCENARIO, 0);
+        project.audit(&[&["START", "STOP"]]);
     }
 
     #[test]

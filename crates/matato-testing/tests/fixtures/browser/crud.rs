@@ -149,6 +149,9 @@ impl Server<'_> {
 
     fn get(&self, path: &str) -> io::Result<Reply> {
         Ok(match path {
+            "/matato-pi/" | "/matato-pi/docs/?view=all" => {
+                ("200 OK", "text/html", "<p>Docs</p>".into())
+            }
             "/" => {
                 let mut page = include_str!("crud.html").to_owned();
                 if let Ok(other) = env::var("OTHER_TEST_ORIGIN") {
