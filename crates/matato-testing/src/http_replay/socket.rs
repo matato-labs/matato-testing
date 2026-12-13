@@ -40,6 +40,17 @@ impl<'a> Sessions<'a> {
             Action::Receive(_) => WebSocketAction::Receive,
             Action::Close => WebSocketAction::Close,
         };
+        let checks = match &step.websocket {
+            Action::Receive(c) => Some(crate::evidence::Checks {
+                text: c.text.is_some(),
+                bytes: c.bytes.is_some(),
+                json: c.json.len(),
+                captured_values: c.json_captures.len(),
+                capture: c.capture.is_some(),
+                ..Default::default()
+            }),
+            _ => None,
+        };
         let result = self.perform(step, origin, captures);
         let message = result
             .as_ref()
@@ -49,7 +60,11 @@ impl<'a> Sessions<'a> {
             .map(|size| SafeValue::bytes(Some(size), false));
         (
             result.map(|_| ()),
-            StepPayload::WebSocket { action, message },
+            StepPayload::WebSocket {
+                action,
+                message,
+                checks,
+            },
         )
     }
 

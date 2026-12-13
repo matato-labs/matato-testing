@@ -200,10 +200,12 @@ pub(crate) fn finish_latest(
             "commit": value.commit(), "branch": value.branch.as_ref().map(SafeLabel::as_str), "clean": value.clean,
         })
     };
+    let mut traces = map::traces(evidence);
     let suites: Vec<_> = run
         .suites
         .iter()
         .map(|suite| {
+            let mut steps = traces.remove(suite.id.as_str()).unwrap_or_default();
             let scenarios: Vec<_> = suite
                 .scenarios
                 .iter()
@@ -211,6 +213,10 @@ pub(crate) fn finish_latest(
                     json!({
                         "id": scenario.id.as_str(),
                         "status": status(scenario.status),
+                        "duration_ms": scenario.elapsed.map(|d| d.as_millis()),
+                        "steps": steps.remove(&Some(scenario.id.as_str())).unwrap_or_default(),
+                        "expected": scenario.expected.map(|v| v.to_string()),
+                        "actual": scenario.actual.map(|v| v.to_string()),
                         "failing_step": scenario.failing_step.as_ref().map(SafeLabel::as_str),
                         "detail": scenario.detail.map(|detail| detail.to_string()),
                     })
@@ -220,6 +226,8 @@ pub(crate) fn finish_latest(
                 "id": suite.id.as_str(),
                 "status": suite.verdict.map_or("excluded", |verdict| status(verdict.into())),
                 "cleanup": suite.cleanup,
+                "duration_ms": suite.elapsed.map(|d| d.as_millis()),
+                "suite_steps": steps.into_values().flatten().collect::<Vec<_>>(),
                 "diagnostic": suite.diagnostic.map(|diagnostic| diagnostic.to_string()),
                 "scenarios": scenarios,
             })
@@ -227,6 +235,7 @@ pub(crate) fn finish_latest(
         .collect();
     let snapshot = json!({
         "version": 1,
+        "omitted_steps": evidence.omitted,
         "run_id": run.run_id.as_str(),
         "selector": run.selector.as_str(),
         "status": status(run.verdict.into()),

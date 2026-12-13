@@ -5,8 +5,8 @@ use std::{fmt, path::Path, sync::Arc, time::Duration};
 
 pub const TEXT_LIMIT: usize = 1024 * 1024;
 const FIELD_LIMIT: usize = 4096;
-const SCREENSHOT_LIMIT: usize = 2 * 1024 * 1024;
-const SCREENSHOT_TOTAL: usize = 16 * 1024 * 1024;
+pub(crate) const SCREENSHOT_LIMIT: usize = 2 * 1024 * 1024;
+pub(crate) const SCREENSHOT_TOTAL: usize = 16 * 1024 * 1024;
 /// A display label from an ID field, not a sanitizer for arbitrary strings.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SafeLabel(String);
@@ -189,7 +189,8 @@ pub enum Artifact {
 pub struct Attachment {
     owner: Arc<()>,
     key: StepKey,
-    number: u64,
+    pub(crate) number: u64,
+    pub(crate) sha256: [u8; 32],
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -203,6 +204,7 @@ pub struct SafeHeaders {
 pub struct HttpRequest {
     method: &'static str,
     segments: usize,
+    pub(crate) expectation: Option<(u16, Checks)>,
     pub headers: SafeHeaders,
     pub body: SafeValue,
 }
@@ -228,6 +230,7 @@ impl HttpRequest {
         Self {
             method,
             segments,
+            expectation: None,
             headers,
             body,
         }
@@ -256,7 +259,17 @@ pub struct FixtureProcess {
     pub signal: Option<i32>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Checks {
+    pub text: bool,
+    pub bytes: bool,
+    pub body: bool,
+    pub json: usize,
+    pub captured_values: usize,
+    pub capture: bool,
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
 pub enum BrowserAction {
     Navigate,
     FreshContext,
@@ -295,6 +308,7 @@ pub enum StepPayload {
     WebSocket {
         action: WebSocketAction,
         message: Option<SafeValue>,
+        checks: Option<Checks>,
     },
     Browser {
         action: BrowserAction,
@@ -490,6 +504,7 @@ impl Evidence {
             owner: self.owner.clone(),
             key: key.clone(),
             number,
+            sha256: screenshot_digest(sanitized_png),
         })
     }
 
@@ -512,14 +527,22 @@ impl Evidence {
     }
 }
 
-fn attachment_name(number: u64) -> String {
+pub(crate) fn screenshot_digest(bytes: &[u8]) -> [u8; 32] {
+    use ring::digest::{SHA256, digest};
+    digest(&SHA256, bytes)
+        .as_ref()
+        .try_into()
+        .expect("SHA-256 length")
+}
+
+pub(crate) fn attachment_name(number: u64) -> String {
     format!("screenshot-{number:06}.png")
 }
 
 mod png;
-use png::png;
+pub(crate) use png::png;
 mod latest;
-pub(crate) use latest::{replace_latest, replace_run_map};
+pub(crate) use latest::{read_artifact, replace_latest, replace_run_map};
 
 #[cfg(target_os = "linux")]
 mod storage;

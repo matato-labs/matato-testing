@@ -528,12 +528,23 @@ fn execute_inner(
     observation.attempted = true;
     let mut response = send(request, timeout)?;
     // A response confirms the exchange. A transport error does not prove a send.
-    observation.request = Some(HttpRequest::observed(
+    let mut observed_request = HttpRequest::observed(
         step.method.as_str(),
         url.path(),
         headers,
         SafeValue::bytes(Some(body_len), body_len as u64 > BODY_LIMIT),
+    );
+    observed_request.expectation = Some((
+        step.status,
+        crate::evidence::Checks {
+            text: step.text.is_some(),
+            body: step.expect_body.is_some(),
+            json: step.json.len(),
+            capture: step.capture.is_some(),
+            ..Default::default()
+        },
     ));
+    observation.request = Some(observed_request);
     let status = response.status().as_u16();
     let observed = observation.response.insert(HttpResponse {
         status,

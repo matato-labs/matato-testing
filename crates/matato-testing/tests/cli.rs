@@ -170,6 +170,11 @@ fn assert_failed_pilot_run_map(project: &Path, results: &Path, run_id: &str) {
     assert!(html.contains("Failed · order.accepted"));
     assert!(html.contains("Not run · order.payment-declined"));
     assert!(html.contains("Failing step · checkout"));
+    assert!(html.contains("HTTP POST"));
+    assert!(html.contains("Expected status</dt>"));
+    assert!(html.contains("Actual status</dt>"));
+    assert!(html.contains("Path</dt><dd>masked"));
+    assert!(html.contains("<details open>"));
     fs::remove_file(results.join("latest.json")).unwrap();
     let refreshed = catalog_cli(project, &["report"]);
     assert!(refreshed.status.success(), "{refreshed:?}");

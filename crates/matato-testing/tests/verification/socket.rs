@@ -50,6 +50,24 @@ fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_even
         assert!(!report.contains("fixture-only-secret"));
         assert!(!report.contains("fixture-event-content"));
         server.join().unwrap();
+        assert!(project.cli(&["report"]).status.success());
+        let html =
+            fs::read_to_string(project.path(".matato-testing/results/run-map.html")).unwrap();
+        assert!(html.contains("WebSocket send · client to server"));
+        assert!(html.contains("WebSocket receive · server to client"));
+        assert!(html.contains("captured value comparisons: 1"));
+        assert!(html.contains("Expected status</dt><dd>202"));
+        assert!(html.contains("Actual status</dt><dd>202"));
+        assert!(html.contains("HTTP DELETE"));
+        for secret in [
+            "fixture-only-secret",
+            "fixture-event-content",
+            "/jobs/42",
+            "/publish",
+            "subscribe\":",
+        ] {
+            assert!(!html.contains(secret), "{secret}");
+        }
     }
 }
 
