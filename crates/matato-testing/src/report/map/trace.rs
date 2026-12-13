@@ -125,20 +125,36 @@ fn project(row: &StepEvidence, evidence: &Evidence) -> Step {
     step
 }
 
+fn websocket(action: &WebSocketAction) -> String {
+    match action {
+        WebSocketAction::Connect => "WebSocket connect",
+        WebSocketAction::Close => "WebSocket close",
+        WebSocketAction::Send => "WebSocket send · client to server",
+        WebSocketAction::Receive => "WebSocket receive · server to client",
+    }
+    .into()
+}
+
+fn record_screenshot(
+    step: &mut Step,
+    screenshot: &Artifact,
+    row: &StepEvidence,
+    evidence: &Evidence,
+) {
+    match screenshot {
+        Artifact::Link(link) if evidence.link(&row.key, link).is_some() => {
+            step.screenshot = Some(link.number);
+            step.screenshot_sha256 = Some(link.sha256);
+        }
+        Artifact::Link(_) => step.fact("Screenshot", "unavailable"),
+        Artifact::Missing(reason) => step.fact("Screenshot", reason),
+    }
+}
+
 fn action(step: &mut Step, row: &StepEvidence, evidence: &Evidence) -> String {
     match &row.payload {
         StepPayload::Browser { action, screenshot } => {
-            match screenshot {
-                Artifact::Link(link) => {
-                    if evidence.link(&row.key, link).is_some() {
-                        step.screenshot = Some(link.number);
-                        step.screenshot_sha256 = Some(link.sha256);
-                    } else {
-                        step.fact("Screenshot", "unavailable");
-                    }
-                }
-                Artifact::Missing(reason) => step.fact("Screenshot", reason),
-            }
+            record_screenshot(step, screenshot, row, evidence);
             browser(*action)
         }
         StepPayload::Http { request, response } => {
@@ -177,13 +193,7 @@ fn action(step: &mut Step, row: &StepEvidence, evidence: &Evidence) -> String {
             if let Some(c) = checks {
                 step.checks(*c);
             }
-            match action {
-                WebSocketAction::Connect => "WebSocket connect",
-                WebSocketAction::Close => "WebSocket close",
-                WebSocketAction::Send => "WebSocket send · client to server",
-                WebSocketAction::Receive => "WebSocket receive · server to client",
-            }
-            .into()
+            websocket(action)
         }
         StepPayload::FixtureProcess(p) => {
             if let Some(code) = p.exit_code {
