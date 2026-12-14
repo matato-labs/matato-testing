@@ -27,4 +27,4 @@ matato-testing execute --id widget-crud --fixture widget-fixture --verbose
 
 Do not supply an origin. The policy selects the app. Each scenario gets a separate fixture. The app must report empty synthetic state and check `X-Matato-Run-Id` before serving browser requests. Stop after unsafe cleanup. Never bypass an active marker or expand a policy to make a test pass.
 
-A verified read-only `browser` suite is different. It disables JavaScript and requires the saved origin and fixture. See [library verification](development.md).
+A verified read-only `browser` suite is different. It disables JavaScript and requires the saved origin and fixture. See [library verification](../README.md#library-verification).

@@ -10,7 +10,6 @@ Matato Testing replays JSON scenarios against HTTP APIs, WebSocket services, and
 - [Draft scenarios with Pi and review them offline](agent-planning.md).
 - [Select a target, run checks, and save evidence in CI](running-tests.md).
 - [Diagnose failures and blocked runs](troubleshooting.md).
-- [Build the runner, test changes, and trace design decisions](development.md).
 
 ## Key terms
 
