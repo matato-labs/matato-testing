@@ -19,7 +19,7 @@ Interactive replay does not support cookies, login, redirects, or live upstream 
 
 ## Use a managed fixture
 
-Use the [CRUD suite](../crates/matato-testing/tests/fixtures/browser/crud.json) as a model. The operator supplies a separate [fixture policy](../skills/matato-testing/references/interactive-browser.md#operator-fixture-policy) with trusted lifecycle commands and allowed paths. Set `MATATO_INTERACTIVE_FIXTURE_POLICY` to its absolute path. Match the manifest's `fixture` to the operator's ID.
+Save the [CRUD suite](../crates/matato-testing/tests/fixtures/browser/crud.json) as `.matato-testing/suites/widgets/suite.json`. The suite ID is `widgets`. The command below selects its `widget-crud` scenario. The operator supplies a separate [fixture policy](../skills/matato-testing/references/interactive-browser.md#operator-fixture-policy) with trusted lifecycle commands and allowed paths. Set `MATATO_INTERACTIVE_FIXTURE_POLICY` to its absolute path. Match the manifest's `fixture` to the operator's ID.
 
 ```sh
 matato-testing execute --id widget-crud --fixture widget-fixture --verbose

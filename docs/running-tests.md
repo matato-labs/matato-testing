@@ -29,12 +29,12 @@ For `--local`, follow the [DevPod setup](../skills/matato-testing/references/dev
 
 ## Preserve a CI verdict
 
-With the pilot running, use this shell step to generate a map after a failed assertion without replacing the test exit code with a successful report exit code:
+With the pilot running, run this shell step from `examples/pilot`. It preserves a nonzero test exit code even if map generation fails. If the tests pass but the report fails, the step exits `3`.
 
 ```sh
 status=0
 matato-testing execute --id order-flow --origin http://127.0.0.1:18765 --verbose || status=$?
-matato-testing report || exit 3
+matato-testing report || { [ "$status" -ne 0 ] || exit 3; }
 exit "$status"
 ```
 
