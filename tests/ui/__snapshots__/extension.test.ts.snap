@@ -1,0 +1,31 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`shows Pi command guidance, planning errors and replay results 1`] = `
+{
+  "description": "Draft, describe, or execute a MatatoTesting suite",
+  "name": "matato-testing",
+  "notifications": [
+    [
+      "Usage: /matato-testing plan <request>
+/matato-testing describe (--all | --id ID) [--scenarios]
+/matato-testing describe --scenarios | --suites
+/matato-testing execute (--all | --id ID) [--origin ORIGIN | --local CONTAINER_ID] [--auth-origin ORIGIN] [--url URL] [--fixture ID] [--no-screenshots] [--verbose]",
+      "info",
+    ],
+    [
+      "Wait for the current Pi turn to finish.",
+      "info",
+    ],
+    [
+      "The matato-testing skill is not available. Load the MatatoTesting Pi package.",
+      "info",
+    ],
+    [
+      "MatatoTesting exit 1
+Run failed
+Scenario check: fail",
+      "info",
+    ],
+  ],
+}
+`;

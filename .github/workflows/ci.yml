@@ -67,6 +67,12 @@ jobs:
           cargo fetch --locked --manifest-path examples/pilot/Cargo.toml
       - run: cargo test --workspace --locked --offline
       - run: cargo test --workspace --no-default-features --locked --offline
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm test
 
   browser:
     runs-on: ubuntu-24.04

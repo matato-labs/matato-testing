@@ -1,12 +1,33 @@
 {
   "name": "matato-testing",
   "private": true,
-  "keywords": ["pi-package"],
+  "scripts": {
+    "test": "npm run test:types && npm run test:ui && npm run test:bdd",
+    "test:types": "tsc --noEmit -p tests",
+    "test:ui": "cargo build --locked && vitest run tests/ui",
+    "test:bdd": "cargo build --locked && cucumber-js"
+  },
+  "keywords": [
+    "pi-package"
+  ],
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"
   },
   "pi": {
-    "extensions": ["./extensions/matato-testing.ts"],
-    "skills": ["./skills/matato-testing", "./skills/behavior-map"]
+    "extensions": [
+      "./extensions/matato-testing.ts"
+    ],
+    "skills": [
+      "./skills/matato-testing",
+      "./skills/behavior-map"
+    ]
+  },
+  "devDependencies": {
+    "@cucumber/cucumber": "13.3.0",
+    "@types/jsdom": "30.0.0",
+    "@types/node": "26.6.12",
+    "jsdom": "31.3.0",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
   }
 }
