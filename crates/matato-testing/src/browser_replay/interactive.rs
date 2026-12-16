@@ -1,8 +1,12 @@
 //! Interactive and read-only replay share the native driver and report pipeline.
 mod actions;
 mod fixture;
+
 mod network;
 mod policy;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../tests/bdd/fixture.rs"]
+pub(crate) mod steps;
 mod target;
 
 use self::{actions::Session, fixture::Fixture, policy::Managed, target::Destination};

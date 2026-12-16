@@ -1,8 +1,6 @@
 //! Standalone HTML view of current declarations and one saved run. Never replays a suite.
 mod graph;
 mod legacy;
-#[cfg(all(test, target_os = "linux"))]
-mod tests;
 mod trace;
 use trace::Step;
 pub(super) use trace::traces;

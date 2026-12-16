@@ -1,10 +1,14 @@
+use crate::scenarios::World;
 use crate::{
     contract::{Cleanup, Status},
     evidence::*,
     report::{self, RunSummary, SuiteRow},
 };
+use cucumber::{given, then, when};
 use serde_json::json;
-use std::{fs, os::unix::fs::symlink, path::Path, time::Duration};
+use std::path::PathBuf;
+use std::{fs, os::unix::fs::symlink, time::Duration};
+use tempfile::TempDir;
 
 const ID: &str = "0123456789abcdef0123456789abcdef";
 const PNG: &[u8] = &[
@@ -12,12 +16,15 @@ const PNG: &[u8] = &[
     0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 0, 3, 1,
     1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
-fn html(root: &Path) -> String {
-    fs::read_to_string(super::generate(root).unwrap()).unwrap()
+
+#[when("I generate the run map")]
+fn render(world: &mut World) {
+    let path = report::map::generate(world.get::<TempDir>().path()).unwrap();
+    world.put(fs::read_to_string(path).unwrap());
 }
 
-#[test]
-fn snapshot_binds_images_to_owner_and_scope_and_fails_closed_after_changes() {
+#[given("two scenarios reference a screenshot owned by the second")]
+fn snapshot(world: &mut World) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut evidence = Evidence::open(root, ID).unwrap();
@@ -70,30 +77,59 @@ fn snapshot_binds_images_to_owner_and_scope_and_fails_closed_after_changes() {
     let path = report::finish(evidence, &run)
         .unwrap()
         .with_file_name("screenshot-000001.png");
-    let rendered = html(root);
+
+    world.put(tmp);
+    world.put(path);
+}
+
+#[then("only the second scenario shows the screenshot, zoom control and timings")]
+fn owner(world: &mut World) {
+    let rendered = world.get::<String>();
     let (first, second) = rendered.split_once("<strong>second</strong>").unwrap();
     assert!(!first.contains("data:image/png"));
     assert!(second.contains("data:image/png;base64,iVBOR"));
     assert!(second.contains("32 ms") && second.contains("42 ms"));
     assert!(second.contains("Enlarge screenshot for open"));
-    fs::remove_file(&path).unwrap();
-    assert!(html(root).contains("<small>Screenshot unavailable or invalid</small>"));
-    fs::write(&path, "<script>bad()</script>").unwrap();
-    assert!(!html(root).contains("data:image/png"));
-    let mut swapped = PNG.to_vec();
-    swapped[45] ^= 1;
-    assert!(png(&swapped));
-    fs::write(&path, swapped).unwrap();
-    assert!(!html(root).contains("data:image/png"));
-    let outside = root.join("outside.png");
-    fs::write(&outside, PNG).unwrap();
-    fs::remove_file(&path).unwrap();
-    symlink(outside, path).unwrap();
-    assert!(!html(root).contains("data:image/png"));
 }
 
-#[test]
-fn legacy_browser_rows_require_matching_run_suite_scenario_and_local_link() {
+#[given(expr = "the screenshot is {string}")]
+fn change_screenshot(world: &mut World, change: String) {
+    let path = world.get::<PathBuf>();
+    match change.as_str() {
+        "missing" => fs::remove_file(path).unwrap(),
+        "script text" => fs::write(path, "<script>bad()</script>").unwrap(),
+        "a different PNG" => {
+            let mut swapped = PNG.to_vec();
+            swapped[45] ^= 1;
+            assert!(png(&swapped));
+            fs::write(path, swapped).unwrap();
+        }
+        "a symlink" => {
+            let outside = world.get::<TempDir>().path().join("outside.png");
+            fs::write(&outside, PNG).unwrap();
+            fs::remove_file(path).unwrap();
+            symlink(outside, path).unwrap();
+        }
+        _ => panic!("unknown screenshot change: {change}"),
+    }
+}
+
+#[then("the map reports an unavailable screenshot")]
+fn unavailable(world: &mut World) {
+    assert!(
+        world
+            .get::<String>()
+            .contains("<small>Screenshot unavailable or invalid</small>")
+    );
+}
+
+#[then("the map embeds no screenshot")]
+fn hidden(world: &mut World) {
+    assert!(!world.get::<String>().contains("data:image/png"));
+}
+
+#[given("a legacy run with a script in its runner error")]
+fn legacy(world: &mut World) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let results = root.join(".matato-testing/results");
@@ -103,25 +139,41 @@ fn legacy_browser_rows_require_matching_run_suite_scenario_and_local_link() {
         "runner_error":"</script><script>bad()</script>","suites":[{"id":"shop","status":"pass",
         "scenarios":[{"id":"home","status":"pass"}]}]});
     fs::write(results.join("latest.json"), snapshot.to_string()).unwrap();
-    let plain = html(root);
+
+    world.put(tmp);
+    world.put(dir);
+}
+
+#[then("the map shows no recorded steps and escapes the runner error")]
+fn escaped(world: &mut World) {
+    let plain = world.get::<String>();
     assert!(plain.contains("No recorded steps"));
     assert!(plain.contains("&lt;/script&gt;&lt;script&gt;bad()"));
     assert!(!plain.contains("<script>bad()"));
+}
+
+#[given(expr = "a legacy browser report with {string}")]
+fn legacy_report(world: &mut World, case: String) {
+    let dir = world.get::<PathBuf>();
     fs::write(dir.join("screenshot-000001.png"), PNG).unwrap();
     let report = format!(
         "# Execution report (version 1)\n\n- Run {ID}: pass; selector: shop; duration: 123 ms\n\n## shop\n### Scenario home: pass\n- Step open (replay): pass; 7 ms; browser: Navigate; screenshot: [screenshot-000001.png](screenshot-000001.png)\n"
     );
-    for wrong in [
-        report.replace(ID, "other"),
-        report.replace("## shop", "## other"),
-        report.replace("home:", "wrong:"),
-        report.replace("](screenshot", "](../screenshot"),
-    ] {
-        fs::write(dir.join("report.md"), wrong).unwrap();
-        assert!(!html(root).contains("data:image/png"));
-    }
+
+    let report = match case.as_str() {
+        "a different run" => report.replace(ID, "other"),
+        "a different suite" => report.replace("## shop", "## other"),
+        "a different scenario" => report.replace("home:", "wrong:"),
+        "a parent link" => report.replace("](screenshot", "](../screenshot"),
+        "matching identifiers and a local link" => report,
+        _ => panic!("unknown report case: {case}"),
+    };
     fs::write(dir.join("report.md"), report).unwrap();
-    let recovered = html(root);
+}
+
+#[then("the map recovers the recognized browser step, duration and screenshot")]
+fn recovered(world: &mut World) {
+    let recovered = world.get::<String>();
     assert!(recovered.contains("Only recognized browser steps"));
     assert!(recovered.contains("7 ms") && recovered.contains("data:image/png"));
 }

@@ -10,3 +10,28 @@ pub mod planning;
 pub mod report;
 pub mod runtime;
 mod terminal;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/bdd/world.rs"]
+mod scenarios;
+
+#[cfg(all(test, target_os = "linux"))]
+// The CLI archive module refers to the library by its package name.
+extern crate self as matato_testing;
+
+#[cfg(all(test, target_os = "linux"))]
+mod local {
+    mod archive;
+    #[path = "../../tests/bdd/archive.rs"]
+    mod steps;
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/bdd/map.rs"]
+mod map_steps;
+
+#[cfg(test)]
+fn main() {
+    #[cfg(target_os = "linux")]
+    scenarios::run("tests/features/lib");
+}

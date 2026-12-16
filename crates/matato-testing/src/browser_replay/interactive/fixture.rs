@@ -146,7 +146,3 @@ impl Drop for Fixture<'_> {
         }
     }
 }
-
-#[cfg(all(test, target_os = "linux"))]
-#[path = "fixture_tests.rs"]
-mod tests;

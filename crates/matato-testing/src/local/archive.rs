@@ -12,8 +12,6 @@ use std::{
 };
 use tar::{Archive, EntryType};
 
-#[cfg(test)]
-mod tests;
 mod upload;
 
 const CATALOG: &str = ".matato-testing";
