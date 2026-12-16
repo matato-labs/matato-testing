@@ -3,6 +3,13 @@ name = "matato-testing"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+harness = false
+
+[dev-dependencies]
+cucumber = "0.23"
+futures = "0.3"
+
 [features]
 default = ["browser"]
 browser = ["dep:playwright-rs", "dep:tokio", "dep:tracing"]
