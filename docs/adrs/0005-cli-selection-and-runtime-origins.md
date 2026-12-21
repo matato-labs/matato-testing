@@ -89,7 +89,7 @@ matato-testing execute --id web-settings --origin http://localhost:4001
 matato-testing execute --all --origin https://api.example.test --auth-origin https://login.example.test
 ```
 
-The last example can run eligible direct HTTP suites. It does **not** run the four interactive `matato-pi` suites. To move those manifests to the new format, remove the saved `origin` and supply it when explicitly executing each suite. Updating another repository is separate work.
+The last example can run eligible direct HTTP suites. It does **not** run the four interactive `matato` suites. To move those manifests to the new format, remove the saved `origin` and supply it when explicitly executing each suite. Updating another repository is separate work.
 
 ## Implementation map
 

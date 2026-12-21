@@ -132,9 +132,9 @@ fn existing_app_requires_an_explicit_selection_and_a_runtime_origin() {
     assert!(execute(&["--id", SCENARIO, "--origin", origin], 2).contains("platform unavailable"));
 
     for origin in [
-        "https://user:pass@matato-pi.example.invalid",
-        "https://matato-pi.example.invalid/settings",
-        "http://matato-pi.example.invalid",
+        "https://user:pass@matato.example.invalid",
+        "https://matato.example.invalid/settings",
+        "http://matato.example.invalid",
     ] {
         let output = execute(&["--id", SCENARIO, "--origin", origin], 2);
         assert!(
