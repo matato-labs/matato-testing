@@ -48,10 +48,10 @@ mod manifest_tests;
 
 fn directory_steps() -> Value {
     json!([
-        {"id":"home","action":"navigate","path":"/matato-pi/"},
-        {"id":"home-url","action":"assert_url","path":"/matato-pi/"},
-        {"id":"docs","action":"fresh_context","path":"/matato-pi/docs/?view=all"},
-        {"id":"docs-url","action":"assert_url","path":"/matato-pi/docs/?view=all"}
+        {"id":"home","action":"navigate","path":"/matato/"},
+        {"id":"home-url","action":"assert_url","path":"/matato/"},
+        {"id":"docs","action":"fresh_context","path":"/matato/docs/?view=all"},
+        {"id":"docs-url","action":"assert_url","path":"/matato/docs/?view=all"}
     ])
 }
 
@@ -127,7 +127,7 @@ mod native {
                 |action| json!({"program":"crud","cwd":".","args":[action],"timeout_ms":3500});
             fs::write(self.dir.path().join("policy.json"), json!({
                 "version":1,"fixture":FIXTURE,"ready_path":"/ready",
-                "get":["/","/app.js","/widget","/missing","/matato-pi/","/matato-pi/docs/?view=all"],"write":{"POST":["/widget"],"PATCH":["/widget"],"DELETE":["/widget"]},
+                "get":["/","/app.js","/widget","/missing","/matato/","/matato/docs/?view=all"],"write":{"POST":["/widget"],"PATCH":["/widget"],"DELETE":["/widget"]},
                 "runtime":{"kind":"managed","target":self.origin,"start":command("start"),"readiness":command("ready"),"stop":command(stop)}
             }).to_string()).unwrap();
         }

@@ -6,7 +6,7 @@ Status: `playwright-rs` selected for the proof of concept. Implementation and re
 
 ## Decision and scope
 
-Use the reviewed `playwright-rs` 0.21.1 release for a shared Chromium executor in MatatoTesting. Keep it opt-in so the HTTP-only CLI does not require the Playwright driver or browser. Start with one approved browser scenario against a disposable Matato Pi instance supplied by URL. Do not change the existing HTTP suite. Do not build, start, or stop the app.
+Use the reviewed `playwright-rs` 0.21.1 release for a shared Chromium executor in MatatoTesting. Keep it opt-in so the HTTP-only CLI does not require the Playwright driver or browser. Start with one approved browser scenario against a disposable Matato instance supplied by URL. Do not change the existing HTTP suite. Do not build, start, or stop the app.
 
 The proposed artifact is a single JSON suite with predefined actions and assertions. The agent uses Playwright CLI to explore the real UI and verify durable locators during planning. Temporary snapshot references and screen coordinates must not appear in the saved suite. Ask for human approval of the exact scenario before authoring it. Obtain permission and use a disposable fixture before carrying out actions that change app state during planning.
 
