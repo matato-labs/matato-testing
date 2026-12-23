@@ -69,7 +69,7 @@ jobs:
       - run: cargo test --workspace --no-default-features --locked --offline
 
   browser:
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
