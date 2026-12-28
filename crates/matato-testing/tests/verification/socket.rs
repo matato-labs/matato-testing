@@ -1,8 +1,8 @@
 use super::*;
 
-#[test]
-fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_event() {
-    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::when("I describe the event scenario before replay")]
+fn describe(world: &mut crate::World) {
+    let http = world.take::<TcpListener>();
     let other = TcpListener::bind("127.0.0.1:0").unwrap();
     http.set_nonblocking(true).unwrap();
     other.set_nonblocking(true).unwrap();
@@ -30,7 +30,32 @@ fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_even
         suite.to_string(),
     )
     .unwrap();
-    describe_before_replay(&project, &http);
+    let review = project.cli(&["describe", "--id", "publish-and-consume"]);
+    world.put((project, http, other, review));
+}
+
+#[cucumber::then("the description is ordered and sanitized without replay or results")]
+fn check_describe(world: &mut crate::World) {
+    let (project, http, other, review) =
+        world.take::<(Project, TcpListener, TcpListener, Output)>();
+    assert!(review.status.success(), "{review:?}");
+    let text = String::from_utf8(review.stdout).unwrap();
+    assert!(text.contains("Suite: widget-check"));
+    assert!(text.contains("Scenario: publish-and-consume"));
+    assert!(text.contains("Receive the event for the published widget. Check the job ID."));
+    let publish = text.find("Publish a widget and save its job ID.").unwrap();
+    let consume = text.find("Match the result to that job.").unwrap();
+    assert!(publish < consume);
+    assert!(!text.contains('\u{001b}') && !text.contains("fixture-only-secret"));
+    assert!(!project.path(".matato-testing/results").exists());
+    unreachable_before_replay(http.try_clone().unwrap());
+    world.put((project, http, other));
+}
+
+#[cucumber::when("I replay the same event scenario on two origins and generate reports")]
+fn replay_events(world: &mut crate::World) {
+    let (project, http, other) = world.take::<(Project, TcpListener, TcpListener)>();
+    let mut runs = Vec::new();
     for listener in [http, other] {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server = thread::spawn(move || serve_events(listener));
@@ -42,17 +67,29 @@ fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_even
             &origin,
             "--verbose",
         ]);
-        let terminal = std::str::from_utf8(&output.stdout).unwrap();
-        assert!(!terminal.contains("published widget") && !terminal.contains("Match the result"));
+        server.join().unwrap();
         let (_, report) = read_report(output, 0);
+        let generated = project.cli(&["report"]);
+        let html =
+            fs::read_to_string(project.path(".matato-testing/results/run-map.html")).unwrap();
+        runs.push((report, generated, html));
+    }
+    world.put((project, runs));
+}
+
+#[cucumber::then("both runs consume the matching event and redact sensitive evidence")]
+fn check_events(world: &mut crate::World) {
+    let (_project, runs) = world.take::<(Project, Vec<(String, Output, String)>)>();
+    assert_eq!(runs.len(), 2);
+    for (report, generated, html) in runs {
+        assert!(generated.status.success());
+        let terminal = &report;
+        assert!(!terminal.contains("published widget") && !terminal.contains("Match the result"));
+
         assert!(report.contains("Scenario publish-and-consume: pass"));
         assert!(report.contains("websocket: Receive"));
         assert!(!report.contains("fixture-only-secret"));
         assert!(!report.contains("fixture-event-content"));
-        server.join().unwrap();
-        assert!(project.cli(&["report"]).status.success());
-        let html =
-            fs::read_to_string(project.path(".matato-testing/results/run-map.html")).unwrap();
         assert!(html.contains("WebSocket send · client to server"));
         assert!(html.contains("WebSocket receive · server to client"));
         assert!(html.contains("captured value comparisons: 1"));
@@ -122,21 +159,6 @@ fn serve_events(http: TcpListener) {
     .unwrap();
 }
 
-fn describe_before_replay(project: &Project, http: &TcpListener) {
-    let review = project.cli(&["describe", "--id", "publish-and-consume"]);
-    assert!(review.status.success(), "{review:?}");
-    let text = String::from_utf8(review.stdout).unwrap();
-    assert!(text.contains("Suite: widget-check"));
-    assert!(text.contains("Scenario: publish-and-consume"));
-    assert!(text.contains("Receive the event for the published widget. Check the job ID."));
-    let publish = text.find("Publish a widget and save its job ID.").unwrap();
-    let consume = text.find("Match the result to that job.").unwrap();
-    assert!(publish < consume);
-    assert!(!text.contains('\u{001b}') && !text.contains("fixture-only-secret"));
-    assert!(!project.path(".matato-testing/results").exists());
-    unreachable_before_replay(http.try_clone().unwrap());
-}
-
 fn json_exchange(
     listener: &TcpListener,
     request: &str,
@@ -155,9 +177,9 @@ fn json_exchange(
     .unwrap();
 }
 
-#[test]
-fn websocket_wait_fails_at_the_deadline_and_drops_the_connection() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::when("the peer sends only an unrelated event before the deadline")]
+fn timeout(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     listener.set_nonblocking(true).unwrap();
     let project = Project::new(&listener);
     let suite = json!({"kind":"http","id":"widget-check",
@@ -198,6 +220,12 @@ fn websocket_wait_fails_at_the_deadline_and_drops_the_connection() {
         ]),
         1,
     );
+    world.put((server, listener, report));
+}
+
+#[cucumber::then("the socket is dropped and replay skips the next request")]
+fn check_timeout(world: &mut crate::World) {
+    let (server, listener, report) = world.take::<(JoinHandle<()>, TcpListener, String)>();
     assert!(report.contains("Scenario stream: fail"));
     assert!(report.contains("Step widget-check/stream/next (replay): not_run"));
     server.join().unwrap();

@@ -91,9 +91,11 @@ fn read_fixture_request(socket: &mut std::net::TcpStream, expected: &str) {
     reader.read_exact(&mut vec![0; length]).unwrap();
 }
 
-#[test]
-fn direct_http_library_replays_the_selected_bearer_scenario_with_a_json_capture() {
-    let (mut target, server) = http_fixture(&[
+#[cucumber::given("a bearer endpoint with a captured checkout identifier")]
+fn prepare_direct_http_library_replays_the_selected_bearer_scenario_with_a_json_capture(
+    world: &mut crate::World,
+) {
+    let (target, server) = http_fixture(&[
         (
             "POST /login HTTP/1.1",
             "200 OK",
@@ -108,7 +110,11 @@ fn direct_http_library_replays_the_selected_bearer_scenario_with_a_json_capture(
         ("POST /checkout HTTP/1.1", "201 Created", ""),
         ("DELETE /cart HTTP/1.1", "204 No Content", ""),
     ]);
-    let mut manifest = json!({
+    world.put((target, server));
+}
+
+fn checkout() -> serde_json::Value {
+    json!({
         "kind":"http", "id":"checkout",
         "authentication":[
             {"primitive":"user","primitive_id":"operator","source":{"type":"endpoint",
@@ -130,43 +136,84 @@ fn direct_http_library_replays_the_selected_bearer_scenario_with_a_json_capture(
             ], "cleanup":{"id":"delete-cart","method":"DELETE","path":"/cart","status":204,
                 "auth":{"method":"bearer","primitive":"user","primitive_id":"cleaner"}}}
         ]
-    });
+    })
+}
+
+#[cucumber::when("I replay only the purchase on the base path and then the origin")]
+fn replay_purchase(world: &mut crate::World) {
+    let (mut target, server) = world.take::<(url::Url, thread::JoinHandle<()>)>();
     let root = tempfile::tempdir().unwrap();
     let mut evidence = Evidence::open(root.path(), ID).unwrap();
-    let suite = serde_json::from_value(manifest.clone()).unwrap();
+    let suite = serde_json::from_value(checkout()).unwrap();
     // Verified recipes may use a base path. Direct targets must be origins.
     let invalid = http_replay::run_with_evidence(&suite, &target, Some("purchase"), &mut evidence);
-    assert_eq!(invalid.diagnostic, Some(Diagnostic::BindingMismatch));
+
     target.set_path("/");
     let outcome = http_replay::run_with_evidence(&suite, &target, Some("purchase"), &mut evidence);
+    server.join().unwrap();
+    world.put((invalid, outcome));
+}
+
+#[cucumber::then("only the origin passes the purchase and cleanup")]
+fn check_purchase(world: &mut crate::World) {
+    let (invalid, outcome) = world.take::<(SuiteOutcome, SuiteOutcome)>();
+    assert_eq!(invalid.diagnostic, Some(Diagnostic::BindingMismatch));
     assert_eq!(outcome.scenarios.len(), 1);
     assert_eq!(outcome.scenarios[0].status, StepStatus::Pass);
     assert_eq!(outcome.cleanup, Cleanup::Passed);
-    server.join().unwrap();
-
-    let mut invalid_step = manifest.clone();
-    invalid_step["scenarios"][0]["steps"][0]["status"] = json!(100);
-
-    let unselected_login = &mut manifest["authentication"][1]["source"]["request"];
-    unselected_login["form"] = json!([["grant_type", "client_credentials"]]);
-    unselected_login["headers"] = json!([["Content-Type", "application/json"]]);
-
-    for invalid_manifest in [invalid_step, manifest] {
-        let suite = serde_json::from_value(invalid_manifest).unwrap();
-        let outcome =
-            http_replay::run_with_evidence(&suite, &target, Some("purchase"), &mut evidence);
-        assert_eq!(outcome.diagnostic, Some(Diagnostic::InvalidManifest));
-        assert_eq!(outcome.scenarios[0].status, StepStatus::NotRun);
-    }
 }
 
-#[test]
-fn http_missing_created_id_blocks_cleanup_without_guessing_a_target() {
+#[cucumber::when(expr = "I replay the purchase with invalid {word} on an unselected scenario")]
+fn invalid_purchase(world: &mut crate::World, issue: String) {
+    let listener = world.take::<TcpListener>();
+    let target = format!("http://{}", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let mut manifest = checkout();
+    match issue.as_str() {
+        "status" => manifest["scenarios"][0]["steps"][0]["status"] = json!(100),
+        "login" => {
+            let login = &mut manifest["authentication"][1]["source"]["request"];
+            login["form"] = json!([["grant_type", "client_credentials"]]);
+            login["headers"] = json!([["Content-Type", "application/json"]]);
+        }
+        _ => panic!("unknown issue {issue}"),
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut evidence = Evidence::open(root.path(), ID).unwrap();
+    let suite = serde_json::from_value(manifest).unwrap();
+    drop(listener);
+    world.put(http_replay::run_with_evidence(
+        &suite,
+        &target,
+        Some("purchase"),
+        &mut evidence,
+    ));
+}
+
+#[cucumber::then("the invalid checkout manifest prevents replay")]
+fn invalid_checkout(world: &mut crate::World) {
+    let outcome = world.take::<SuiteOutcome>();
+    assert_eq!(outcome.diagnostic, Some(Diagnostic::InvalidManifest));
+    assert_eq!(outcome.scenarios[0].status, StepStatus::NotRun);
+}
+
+#[cucumber::given("a creation response missing its identifier")]
+fn prepare_http_missing_created_id_blocks_cleanup_without_guessing_a_target(
+    world: &mut crate::World,
+) {
     let (target, server) = http_fixture(&[(
         "POST /fixture-base/cart HTTP/1.1",
         "201 Created",
         r#"{"other":"fixture-private-id"}"#,
     )]);
+    world.put((target, server));
+}
+
+#[cucumber::when("I replay the unaddressable cart")]
+fn replay_missing_identifier(world: &mut crate::World) {
+    let (target, server) = world.take::<(url::Url, thread::JoinHandle<()>)>();
+
     let suite: HttpSuite = serde_json::from_value(json!({"id":"checkout", "scenarios":[
         {"id":"unaddressable", "steps":[
             {"id":"create", "method":"POST", "path":"/cart", "status":201, "capture":{"name":"cart", "pointer":"/id"}}
@@ -176,6 +223,12 @@ fn http_missing_created_id_blocks_cleanup_without_guessing_a_target() {
     let mut evidence = Evidence::open(root.path(), ID).unwrap();
     let outcome = http_replay::run_with_evidence(&suite, &target, None, &mut evidence);
     server.join().unwrap();
+    world.put((root, evidence, outcome));
+}
+
+#[cucumber::then("HTTP missing created id blocks cleanup without guessing a target")]
+fn check_missing_identifier(world: &mut crate::World) {
+    let (_root, evidence, outcome) = world.take::<(tempfile::TempDir, Evidence, SuiteOutcome)>();
     assert_eq!(outcome.scenarios[0].status, StepStatus::Blocked);
     assert_eq!(outcome.cleanup, Cleanup::Failed);
     assert_eq!(outcome.diagnostic, Some(Diagnostic::CleanupFailed));
@@ -185,8 +238,10 @@ fn http_missing_created_id_blocks_cleanup_without_guessing_a_target() {
     assert!(!report.contains("fixture-private-id"));
 }
 
-#[test]
-fn http_preserves_the_assertion_when_cleanup_fails_and_does_not_run_siblings() {
+#[cucumber::given("an endpoint failing both assertion and cleanup")]
+fn prepare_http_preserves_the_assertion_when_cleanup_fails_and_does_not_run_siblings(
+    world: &mut crate::World,
+) {
     let (target, server) = http_fixture(&[
         (
             "POST /fixture-base/fixture-private-cart HTTP/1.1",
@@ -204,6 +259,13 @@ fn http_preserves_the_assertion_when_cleanup_fails_and_does_not_run_siblings() {
             "",
         ),
     ]);
+    world.put((target, server));
+}
+
+#[cucumber::when("I replay only the rejected checkout")]
+fn replay_rejected_checkout(world: &mut crate::World) {
+    let (target, server) = world.take::<(url::Url, thread::JoinHandle<()>)>();
+
     let suite: HttpSuite = serde_json::from_value(json!({"id":"checkout", "scenarios":[
         {"id":"sibling", "steps":[{"id":"sibling-probe", "method":"GET", "path":"/never", "status":200}]},
         {"id":"rejected", "steps":[
@@ -216,6 +278,12 @@ fn http_preserves_the_assertion_when_cleanup_fails_and_does_not_run_siblings() {
     let mut evidence = Evidence::open(root.path(), ID).unwrap();
     let outcome = http_replay::run_with_evidence(&suite, &target, Some("rejected"), &mut evidence);
     server.join().unwrap();
+    world.put((root, evidence, outcome));
+}
+
+#[cucumber::then("HTTP preserves the assertion when cleanup fails and does not run siblings")]
+fn check_rejected_checkout(world: &mut crate::World) {
+    let (_root, evidence, outcome) = world.take::<(tempfile::TempDir, Evidence, SuiteOutcome)>();
     assert_eq!(outcome.scenarios.len(), 1);
     assert_eq!(outcome.cleanup, Cleanup::Failed);
     assert_eq!(outcome.diagnostic, Some(Diagnostic::CleanupFailed));

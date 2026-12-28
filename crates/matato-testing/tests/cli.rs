@@ -60,8 +60,8 @@ fn assert_carts_removed(url: &str) {
     }
 }
 
-#[test]
-fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
+#[cucumber::when("the HTTP pilot passes and then fails an assertion")]
+fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure(world: &mut crate::World) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pilot");
     let target = tempfile::tempdir().unwrap();
     success(
@@ -71,7 +71,7 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
             .arg(target.path()),
     );
 
-    let project = tempfile::tempdir().unwrap();
+    let project = world.take::<tempfile::TempDir>();
     let manifest = project.path().join(SUITE);
     fs::create_dir_all(manifest.parent().unwrap()).unwrap();
     fs::copy(source.join(SUITE), manifest).unwrap();
@@ -156,6 +156,13 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
         assert_carts_removed(&url);
     }
 
+    world.put((project, results, previous_run));
+}
+
+#[cucumber::then("the failed run map records the latest pilot result")]
+fn pilot_map(world: &mut crate::World) {
+    let (project, results, previous_run) =
+        world.take::<(tempfile::TempDir, std::path::PathBuf, serde_json::Value)>();
     assert_failed_pilot_run_map(project.path(), &results, previous_run.as_str().unwrap());
 }
 
@@ -231,106 +238,8 @@ fn catalog_cli(project: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-#[test]
-fn bare_commands_and_invalid_selectors_leave_the_previous_report_untouched() {
-    let project = tempfile::tempdir().unwrap();
-    let catalog = project.path().join(".matato-testing");
-    let results = catalog.join("results");
-    fs::create_dir_all(&results).unwrap();
-    let report = results.join("latest.json");
-    fs::write(&report, b"previous report").unwrap();
-    // Any discovery would fail on this directory.
-    fs::write(catalog.join("suites"), b"not a directory").unwrap();
-    for name in ["describe", "execute"] {
-        let output = catalog_cli(project.path(), &[name]);
-        assert!(output.status.success(), "{output:?}");
-        let usage = String::from_utf8_lossy(&output.stdout);
-        assert!(usage.contains(name) && usage.contains("--all") && usage.contains("--id"));
-    }
-    for args in [
-        &["execute", "order-flow"][..],
-        &["execute", "--all", "--id", "health"],
-        &["execute", "--id", "*"],
-        &["execute", "--origin", "https://example.test"],
-        &["describe", "--suites", "--scenarios"],
-    ] {
-        let output = catalog_cli(project.path(), args);
-        assert_eq!(output.status.code(), Some(3), "{args:?}: {output:?}");
-    }
-    assert_eq!(fs::read(report).unwrap(), b"previous report");
-}
-
-#[test]
-fn inventory_lists_saved_scenarios_and_only_named_suites_without_bindings() {
-    let project = tempfile::tempdir().unwrap();
-    let root = project.path();
-    save_http_entry(root, "scenarios", "health", &[("health", "/health")]);
-    let suite = root.join(".matato-testing/suites/web/suite.json");
-    fs::create_dir_all(suite.parent().unwrap()).unwrap();
-    let scenarios = ["web.view", "web.edit"].map(|id| {
-        serde_json::json!({
-            "id": id, "description": "Check the settings page.", "steps": [
-                {"id":"open", "action":"navigate", "path":"/settings"},
-                {"id":"check", "action":"assert_url", "path":"/settings"}
-            ]
-        })
-    });
-    fs::write(
-        suite,
-        serde_json::json!({"kind":"interactive_browser", "id":"web", "scenarios":scenarios})
-            .to_string(),
-    )
-    .unwrap();
-    let results = root.join(".matato-testing/results");
-    fs::create_dir(&results).unwrap();
-    let report = results.join("latest.json");
-    fs::write(&report, b"previous report").unwrap();
-    for (flags, ids) in [
-        (&["--suites"][..], "web\n"),
-        (&["--scenarios"], "health\nweb.view\nweb.edit\n"),
-        (&["--all", "--scenarios"], "health\nweb.view\nweb.edit\n"),
-        (&["--id", "web", "--scenarios"], "web.view\nweb.edit\n"),
-        (&["--id", "web.edit", "--scenarios"], "web.edit\n"),
-    ] {
-        let args = [&["describe"][..], flags].concat();
-        let output = catalog_cli(root, &args);
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), ids);
-    }
-    let output = catalog_cli(root, &["describe", "--all"]);
-    assert!(output.status.success(), "{output:?}");
-    let details = String::from_utf8(output.stdout).unwrap();
-    assert!(details.contains("Check the endpoint."));
-    assert!(details.contains("Check the settings page."));
-    assert!(!details.contains("Saved browser origin"));
-    assert_eq!(fs::read(report).unwrap(), b"previous report");
-}
-
-#[test]
-fn a_directory_id_wins_over_a_matching_scenario() {
-    let project = tempfile::tempdir().unwrap();
-    let root = project.path();
-    save_http_entry(root, "suites", "checkout", &[("health", "/checkout")]);
-    save_http_entry(root, "suites", "health", &[("ping", "/health")]);
-    let output = catalog_cli(root, &["describe", "--id", "health", "--scenarios"]);
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, b"ping\n");
-}
-
-#[test]
-fn duplicate_scenario_ids_remain_visible_but_cannot_select_a_scenario() {
-    let project = tempfile::tempdir().unwrap();
-    let root = project.path();
-    save_http_entry(root, "suites", "a", &[("ping", "/a")]);
-    save_http_entry(root, "suites", "b", &[("ping", "/b")]);
-    let list = catalog_cli(root, &["describe", "--scenarios"]);
-    assert!(list.status.success(), "{list:?}");
-    assert_eq!(list.stdout, b"ping\nping\n");
-    let output = catalog_cli(root, &["describe", "--id", "ping"]);
-    assert_eq!(output.status.code(), Some(3), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("ambiguous scenario ID"));
-    assert!(!root.join(".matato-testing/results").exists());
-}
+#[path = "cli/catalog.rs"]
+mod catalog;
 
 fn receive_request(http: &TcpListener, path: &str) -> TcpStream {
     http.set_nonblocking(true).unwrap();
@@ -368,7 +277,20 @@ fn respond(mut stream: TcpStream, status: &str) {
     .unwrap();
 }
 
-fn replay_saved_suite(case: &str, status: &'static str, code: i32) {
+#[cucumber::given(expr = "a saved health check with {word} Git state")]
+fn git_state(world: &mut crate::World, case: String) {
+    world.put(case);
+}
+
+#[cucumber::when(expr = "the health endpoint returns {int}")]
+fn replay_saved_suite(world: &mut crate::World, response: u16) {
+    let case = world.take::<String>();
+    let case = case.as_str();
+    let status = match response {
+        200 => "200 OK",
+        500 => "500 Internal Server Error",
+        _ => panic!("unsupported response"),
+    };
     let directory = tempfile::tempdir().unwrap();
     let project = if case == "nested" {
         directory.path().join("nested")
@@ -434,6 +356,20 @@ fn replay_saved_suite(case: &str, status: &'static str, code: i32) {
     });
     let output = cli(&["execute", "--id", "health-check", "--origin", &origin]);
     server.join().unwrap();
+    world.put((output, results, revision, directory));
+    world.put(case.to_owned());
+}
+
+#[cucumber::then(expr = "the CLI exits with {int} and records the available revisions")]
+fn saved_result(world: &mut crate::World, code: i32) {
+    let case = world.take::<String>();
+    let case = case.as_str();
+    let (output, results, revision, directory) = world.take::<(
+        Output,
+        std::path::PathBuf,
+        Option<String>,
+        tempfile::TempDir,
+    )>();
     assert_eq!(output.status.code(), Some(code), "{case}: {output:?}");
     let report = latest_report(std::str::from_utf8(&output.stdout).unwrap(), &results);
     let verdict = if code == 0 { "pass" } else { "fail" };
@@ -460,102 +396,73 @@ fn replay_saved_suite(case: &str, status: &'static str, code: i32) {
     }
 }
 
-#[test]
-fn saved_suites_work_in_plain_folders() {
-    replay_saved_suite("plain", "200 OK", 0);
+#[cucumber::when(expr = "the CLI writes through a linked {word}")]
+fn latest_snapshot_keeps_writes_inside_the_project(world: &mut crate::World, target: String) {
+    let linked_directory = match target.as_str() {
+        "directory" => true,
+        "file" => false,
+        _ => panic!("unexpected target"),
+    };
+    let project = world.take::<tempfile::TempDir>();
+    let outside = tempfile::tempdir().unwrap();
+    let marker = outside.path().join("marker");
+    fs::write(&marker, b"untouched").unwrap();
+    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", http.local_addr().unwrap());
+    save_http_entry(
+        project.path(),
+        "suites",
+        "health-check",
+        &[("health.ok", "/health")],
+    );
+    let results = project.path().join(".matato-testing/results");
+    if linked_directory {
+        symlink(outside.path(), &results).unwrap();
+    } else {
+        fs::create_dir(&results).unwrap();
+        fs::set_permissions(&results, fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&marker, results.join("latest.json")).unwrap();
+    }
+    let server = thread::spawn(move || respond(receive_request(&http, "/health"), "200 OK"));
+    let output = Command::new(env!("CARGO_BIN_EXE_matato-testing"))
+        .current_dir(project.path())
+        .args(["execute", "--id", "health-check", "--origin", &origin])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    world.put((project, outside, output, linked_directory));
 }
 
-#[test]
-fn saved_suites_work_in_unborn_repositories() {
-    replay_saved_suite("unborn", "200 OK", 0);
-}
-
-#[test]
-fn saved_suites_work_in_nested_projects() {
-    replay_saved_suite("nested", "200 OK", 0);
-}
-
-#[test]
-fn saved_suites_work_without_git_installed() {
-    replay_saved_suite("missing", "200 OK", 0);
-}
-
-#[test]
-fn saved_suites_work_when_git_fails() {
-    replay_saved_suite("broken", "200 OK", 0);
-}
-
-#[test]
-fn saved_suites_keep_assertion_failures_without_git() {
-    replay_saved_suite("plain", "500 Internal Server Error", 1);
-}
-
-#[test]
-fn saved_suites_keep_git_provenance_when_available() {
-    replay_saved_suite("committed", "200 OK", 0);
-}
-
-#[test]
-fn saved_suites_keep_results_when_git_disappears_during_replay() {
-    replay_saved_suite("disappears", "200 OK", 0);
-    replay_saved_suite("disappears", "500 Internal Server Error", 1);
-}
-
-#[test]
-fn latest_snapshot_keeps_writes_inside_the_project() {
-    for linked_directory in [true, false] {
-        let project = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let marker = outside.path().join("marker");
-        fs::write(&marker, b"untouched").unwrap();
-        let http = TcpListener::bind("127.0.0.1:0").unwrap();
-        let origin = format!("http://{}", http.local_addr().unwrap());
-        save_http_entry(
-            project.path(),
-            "suites",
-            "health-check",
-            &[("health.ok", "/health")],
+#[cucumber::then("the external marker is untouched and the snapshot stays local")]
+fn snapshot_location(world: &mut crate::World) {
+    let (project, outside, output, linked_directory) =
+        world.take::<(tempfile::TempDir, tempfile::TempDir, Output, bool)>();
+    let marker = outside.path().join("marker");
+    let results = project.path().join(".matato-testing/results");
+    assert_eq!(
+        output.status.code(),
+        Some(if linked_directory { 3 } else { 0 }),
+        "{output:?}"
+    );
+    assert_eq!(fs::read(&marker).unwrap(), b"untouched");
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+    let summary = std::str::from_utf8(&output.stdout).unwrap();
+    if linked_directory {
+        assert!(summary.contains("Report error:"), "{summary}");
+        assert!(!summary.contains("Report: "), "{summary}");
+    } else {
+        assert!(
+            !fs::symlink_metadata(results.join("latest.json"))
+                .unwrap()
+                .is_symlink()
         );
-        let results = project.path().join(".matato-testing/results");
-        if linked_directory {
-            symlink(outside.path(), &results).unwrap();
-        } else {
-            fs::create_dir(&results).unwrap();
-            fs::set_permissions(&results, fs::Permissions::from_mode(0o700)).unwrap();
-            symlink(&marker, results.join("latest.json")).unwrap();
-        }
-        let server = thread::spawn(move || respond(receive_request(&http, "/health"), "200 OK"));
-        let output = Command::new(env!("CARGO_BIN_EXE_matato-testing"))
-            .current_dir(project.path())
-            .args(["execute", "--id", "health-check", "--origin", &origin])
-            .output()
-            .unwrap();
-        server.join().unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(if linked_directory { 3 } else { 0 }),
-            "{output:?}"
-        );
-        assert_eq!(fs::read(&marker).unwrap(), b"untouched");
-        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
-        let summary = std::str::from_utf8(&output.stdout).unwrap();
-        if linked_directory {
-            assert!(summary.contains("Report error:"), "{summary}");
-            assert!(!summary.contains("Report: "), "{summary}");
-        } else {
-            assert!(
-                !fs::symlink_metadata(results.join("latest.json"))
-                    .unwrap()
-                    .is_symlink()
-            );
-            assert_eq!(latest_report(summary, &results)["status"], "pass");
-        }
+        assert_eq!(latest_report(summary, &results)["status"], "pass");
     }
 }
 
-#[test]
-fn execute_all_blocks_a_suite_whose_manifest_changes_during_replay() {
-    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::when("a later suite changes while execute all runs")]
+fn execute_all_blocks_a_suite_whose_manifest_changes_during_replay(world: &mut crate::World) {
+    let http = world.take::<TcpListener>();
     let origin = format!("http://{}", http.local_addr().unwrap());
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
@@ -571,6 +478,13 @@ fn execute_all_blocks_a_suite_whose_manifest_changes_during_replay() {
     });
 
     let output = catalog_cli(root, &["execute", "--all", "--origin", &origin]);
+    world.put((output, project, server.join().unwrap()));
+}
+
+#[cucumber::then("the changed suite is blocked before any request")]
+fn changed_suite(world: &mut crate::World) {
+    let (output, project, http) = world.take::<(Output, tempfile::TempDir, TcpListener)>();
+    let root = project.path();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
     let report = latest_report(&stdout, &root.join(".matato-testing/results"));
@@ -580,7 +494,7 @@ fn execute_all_blocks_a_suite_whose_manifest_changes_during_replay() {
         report["suites"][1]["diagnostic"],
         "suite manifest changed during execution"
     );
-    let http = server.join().unwrap();
+
     http.set_nonblocking(true).unwrap();
     assert_eq!(
         http.accept().unwrap_err().kind(),
@@ -588,9 +502,9 @@ fn execute_all_blocks_a_suite_whose_manifest_changes_during_replay() {
     );
 }
 
-#[test]
-fn execute_all_reports_live_progress_in_catalog_and_declaration_order() {
-    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::when("execute all streams progress for mixed suites")]
+fn execute_all_reports_live_progress_in_catalog_and_declaration_order(world: &mut crate::World) {
+    let http = world.take::<TcpListener>();
     let origin = format!("http://{}", http.local_addr().unwrap());
     let project = tempfile::tempdir().unwrap();
     save_http_entry(
@@ -672,6 +586,13 @@ fn execute_all_reports_live_progress_in_catalog_and_declaration_order() {
         .read_to_string(&mut stdout)
         .unwrap();
     let status = cli.0.wait().unwrap();
+    world.put((status, stdout, project));
+}
+
+#[cucumber::then("the final report follows catalog order and excludes the browser suite")]
+fn ordered_report(world: &mut crate::World) {
+    let (status, stdout, project) =
+        world.take::<(std::process::ExitStatus, String, tempfile::TempDir)>();
     assert_eq!(status.code(), Some(1));
     assert!(stdout.find("a-slow").unwrap() < stdout.find("order-flow").unwrap());
     let report = latest_report(&stdout, &project.path().join(".matato-testing/results"));

@@ -20,15 +20,13 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().into()
 }
 
-#[test]
-fn provenance_distinguishes_clean_dirty_and_detached_checkouts() {
+#[cucumber::when("Git provenance is read across checkout changes")]
+fn provenance_distinguishes_clean_dirty_and_detached_checkouts(world: &mut crate::World) {
     if let Some(root) = std::env::var_os("MATATO_REPORT_TEST_ROOT") {
-        let revision = report::revision(Path::new(&root)).unwrap();
-        assert!(revision.clean);
-        assert_eq!(revision.branch.as_deref(), Some("main"));
+        world.put(report::revision(Path::new(&root)).unwrap());
         return;
     }
-    let root = tempfile::tempdir().unwrap();
+    let root = world.take::<tempfile::TempDir>();
     let root = root.path();
     assert!(report::revision(root).is_err());
     git(root, &["init", "-b", "main"]);
@@ -41,10 +39,8 @@ fn provenance_distinguishes_clean_dirty_and_detached_checkouts() {
     assert_eq!(clean.branch.as_deref(), Some("main"));
     assert!(clean.clean);
     let probe = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "provenance_distinguishes_clean_dirty_and_detached_checkouts",
-        ])
+        .args(["--name", "Provenance distinguishes"])
+        .env_remove("CUCUMBER_FILTER_TAGS")
         .env("MATATO_REPORT_TEST_ROOT", root)
         .env("GIT_DIR", root.join("wrong-git-dir"))
         .env("GIT_WORK_TREE", root.join("wrong-worktree"))
@@ -69,7 +65,18 @@ fn provenance_distinguishes_clean_dirty_and_detached_checkouts() {
     );
     fs::write(root.join(".gitignore"), b"new contents").unwrap();
     git(root, &["add", ".gitignore"]);
-    assert!(!report::revision(root).unwrap().clean);
+    world.put(report::revision(root).unwrap());
+}
+
+#[cucumber::then("the final revision reflects the working tree")]
+fn final_revision(world: &mut crate::World) {
+    let revision = world.take::<Revision>();
+    if std::env::var_os("MATATO_REPORT_TEST_ROOT").is_some() {
+        assert!(revision.clean);
+        assert_eq!(revision.branch.as_deref(), Some("main"));
+    } else {
+        assert!(!revision.clean);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -184,9 +191,18 @@ mod execute_reports {
         row
     }
 
-    #[test]
-    fn fresh_human_reports_keep_verdicts_and_safe_diagnostics() {
-        let root = tempfile::tempdir().unwrap();
+    struct RenderedReport {
+        id: String,
+        terminal: String,
+        path: std::path::PathBuf,
+        verdict: Status,
+        label: &'static str,
+    }
+
+    #[cucumber::when("pass fail and blocked runs are rendered")]
+    fn fresh_human_reports_keep_verdicts_and_safe_diagnostics(world: &mut crate::World) {
+        let root = world.take::<tempfile::TempDir>();
+        let mut reports = Vec::new();
         for (verdict, label) in [
             (Status::Pass, "pass"),
             (Status::Fail, "fail"),
@@ -198,6 +214,29 @@ mod execute_reports {
             run.suites.push(record_http_fixture(verdict, &mut evidence));
             let terminal = report::terminal_run(&run, Some(&evidence));
             let path = report::finish(evidence, &run).unwrap();
+            reports.push(RenderedReport {
+                id,
+                terminal,
+                path,
+                verdict,
+                label,
+            });
+        }
+        world.put(root);
+        world.put(reports);
+    }
+
+    #[cucumber::then("each report preserves its verdict and masks sensitive diagnostics")]
+    fn rendered_reports(world: &mut crate::World) {
+        let root = world.take::<tempfile::TempDir>();
+        for RenderedReport {
+            id,
+            terminal,
+            path,
+            verdict,
+            label,
+        } in world.take::<Vec<RenderedReport>>()
+        {
             assert!(report::terminal_report(Ok(&path)).contains(&id));
             assert_eq!(
                 fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -244,9 +283,9 @@ mod execute_reports {
         );
     }
 
-    #[test]
-    fn attachments_are_local_completed_run_and_step_evidence_only() {
-        let root = tempfile::tempdir().unwrap();
+    #[cucumber::when("a second run finishes without matching screenshot evidence")]
+    fn attachments_are_local_completed_run_and_step_evidence_only(world: &mut crate::World) {
+        let root = world.take::<tempfile::TempDir>();
         let id = new_run_id().unwrap();
         let mut evidence = Evidence::open(root.path(), &id).unwrap();
         let mut shot = |id, png: &[u8]| {
@@ -306,12 +345,18 @@ mod execute_reports {
         let markdown =
             fs::read_to_string(report::finish(evidence, &summary(&second, Status::Pass)).unwrap())
                 .unwrap();
+        world.put(markdown);
+    }
+
+    #[cucumber::then("the second report links no screenshots")]
+    fn no_stale_links(world: &mut crate::World) {
+        let markdown = world.take::<String>();
         assert!(!markdown.contains("](screenshot-"));
     }
 
-    #[test]
-    fn screenshot_storage_stops_before_the_first_omitted_step() {
-        let root = tempfile::tempdir().unwrap();
+    #[cucumber::when("screenshots reach the step capture limit")]
+    fn screenshot_storage_stops_before_the_first_omitted_step(world: &mut crate::World) {
+        let root = world.take::<tempfile::TempDir>();
         let id = new_run_id().unwrap();
         let mut evidence = Evidence::open(root.path(), &id).unwrap();
         let name = "a_".repeat(2047) + "a";
@@ -348,6 +393,12 @@ mod execute_reports {
         evidence.record(omitted);
 
         let path = report::finish(evidence, &summary(&id, Status::Pass)).unwrap();
+        world.put((root, path));
+    }
+
+    #[cucumber::then("only the retained step has a stored screenshot")]
+    fn stored_screenshots(world: &mut crate::World) {
+        let (_root, path) = world.take::<(tempfile::TempDir, std::path::PathBuf)>();
         let dir = path.parent().unwrap();
         assert!(dir.join("screenshot-000001.png").is_file());
         assert!(!dir.join("screenshot-000002.png").exists());
@@ -356,9 +407,9 @@ mod execute_reports {
         assert!(markdown.contains("1 step records omitted at capture"));
     }
 
-    #[test]
-    fn capture_budget_preserves_verdict_and_first_failure() {
-        let root = tempfile::tempdir().unwrap();
+    #[cucumber::when("a failure is rendered after exhausting the capture budget")]
+    fn capture_budget_preserves_verdict_and_first_failure(world: &mut crate::World) {
+        let root = world.take::<tempfile::TempDir>();
         let id = new_run_id().unwrap();
         let mut evidence = Evidence::open(root.path(), &id).unwrap();
         let name = "a_".repeat(2047) + "a";
@@ -378,6 +429,12 @@ mod execute_reports {
         evidence.record(failing);
         let path = report::finish(evidence, &summary(&id, Status::Fail)).unwrap();
         let markdown = fs::read_to_string(path).unwrap();
+        world.put((id, markdown));
+    }
+
+    #[cucumber::then("the bounded report retains the verdict and first failure")]
+    fn bounded_report(world: &mut crate::World) {
+        let (id, markdown) = world.take::<(String, String)>();
         assert!(markdown.len() <= TEXT_LIMIT);
         assert!(markdown.contains("First issue:") && markdown.contains("verify-rejection"));
         assert!(
@@ -387,9 +444,11 @@ mod execute_reports {
         assert!(markdown.contains(&format!("Run {id}: fail")));
     }
 
-    #[test]
-    fn refuses_redirected_or_reused_run_storage_without_claiming_a_fresh_path() {
-        let outside = tempfile::tempdir().unwrap();
+    #[cucumber::when("report storage is redirected or reused")]
+    fn refuses_redirected_or_reused_run_storage_without_claiming_a_fresh_path(
+        world: &mut crate::World,
+    ) {
+        let outside = world.take::<tempfile::TempDir>();
         let marker = outside.path().join("report.md");
         fs::write(&marker, b"historical").unwrap();
         for parent in [
@@ -420,6 +479,18 @@ mod execute_reports {
         let terminal = report::terminal_run(&run, Some(&evidence));
         let error = report::finish(evidence, &run).unwrap_err();
         let fallback = terminal + &report::terminal_report(Err(&error));
+        world.put((root, outside, dir, fallback));
+    }
+
+    #[cucumber::then("the fallback claims no fresh path and historical evidence is intact")]
+    fn fallback_report(world: &mut crate::World) {
+        let (_root, outside, dir, fallback) = world.take::<(
+            tempfile::TempDir,
+            tempfile::TempDir,
+            std::path::PathBuf,
+            String,
+        )>();
+        let marker = outside.path().join("report.md");
         assert!(fallback.contains("fail") && fallback.contains("Git provenance unavailable"));
         assert!(fallback.contains("no fresh report path") && !fallback.contains(".md"));
         assert_eq!(fs::read(&marker).unwrap(), b"historical");

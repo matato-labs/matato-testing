@@ -104,8 +104,7 @@ jobs:
       - name: Replay synthetic browser regression suites
         run: |
           cargo fetch --locked
-          cargo test --locked --offline --test interactive_browser -- --include-ignored
-          cargo test --locked --offline --test verification browser_staged_and_saved_replay_use_operator_scope_and_application_state_evidence -- --ignored
+          MATATO_TEST_LIVE=browser cargo test --locked --offline --test bdd -- --tags @live_browser
 
   ci:
     if: ${{ !cancelled() }}
