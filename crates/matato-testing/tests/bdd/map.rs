@@ -173,7 +173,7 @@ fn legacy_report(world: &mut World, case: String) {
 
 #[then("the map recovers the recognized browser step, duration and screenshot")]
 fn recovered(world: &mut World) {
-    let recovered = world.get::<String>();
+    let recovered = world.take::<String>();
     assert!(recovered.contains("Only recognized browser steps"));
     assert!(recovered.contains("7 ms") && recovered.contains("data:image/png"));
 }

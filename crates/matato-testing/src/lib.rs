@@ -32,6 +32,11 @@ mod map_steps;
 
 #[cfg(test)]
 fn main() {
+    #[cfg(all(target_os = "linux", feature = "browser"))]
+    if std::env::args().nth(1).as_deref() == Some("--ctrl-c-worker") {
+        return crate::browser_replay::interactive::steps::ctrl_c_worker();
+    }
+
     #[cfg(target_os = "linux")]
     scenarios::run("tests/features/lib");
 }
