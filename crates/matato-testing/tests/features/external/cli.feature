@@ -20,32 +20,76 @@ Feature: Command selection and saved suites
 
   Scenario: CLI replays the HTTP pilot and cleans up after an assertion failure
     Given an empty temporary project directory
-    Then CLI replays the HTTP pilot and cleans up after an assertion failure
+    When the HTTP pilot passes and then fails an assertion
+    Then the failed run map records the latest pilot result
 
-  Scenario: Bare commands and invalid selectors leave the previous report untouched
+  Scenario Outline: Bare <command> prints usage before discovery
     Given an empty temporary project directory
-    Then bare commands and invalid selectors leave the previous report untouched
+    When the CLI receives "<command>"
+    Then usage for <command> is printed and the previous report is unchanged
 
-  Scenario: Inventory lists saved scenarios and only named suites without bindings
+    Examples:
+      | command  |
+      | describe |
+      | execute  |
+
+  Scenario Outline: Invalid selector in <command> is rejected before discovery
     Given an empty temporary project directory
-    Then inventory lists saved scenarios and only named suites without bindings
+    When the CLI receives "<command>"
+    Then the CLI exits with 3 and leaves the previous report unchanged
+
+    Examples:
+      | command                               |
+      | execute order-flow                    |
+      | execute --all --id health             |
+      | execute --id *                        |
+      | execute --origin https://example.test |
+      | describe --suites --scenarios         |
+
+  Scenario Outline: List saved catalog IDs with <flags>
+    Given a saved health scenario and a web suite without bindings
+    When I describe the saved catalog with "<flags>"
+    Then the CLI lists only "<ids>" in order and leaves the previous report unchanged
+
+    Examples:
+      | flags                     | ids                      |
+      | --suites                  | web                      |
+      | --scenarios               | health web.view web.edit |
+      | --all --scenarios         | health web.view web.edit |
+      | --id web --scenarios      | web.view web.edit        |
+      | --id web.edit --scenarios | web.edit                 |
+
+  Scenario: Describe all saved scenarios without bindings
+    Given a saved health scenario and a web suite without bindings
+    When I describe the saved catalog with "--all"
+    Then both descriptions are visible and the previous report is unchanged
 
   Scenario: A directory id wins over a matching scenario
     Given an empty temporary project directory
-    Then a directory id wins over a matching scenario
+    When the CLI lists a suite sharing its ID with a scenario
+    Then only the suite member is listed
 
   Scenario: Duplicate scenario ids remain visible but cannot select a scenario
     Given an empty temporary project directory
-    Then duplicate scenario ids remain visible but cannot select a scenario
+    When the CLI lists and selects a duplicated scenario ID
+    Then both copies are listed and selection is rejected without results
 
-  Scenario: Latest snapshot keeps writes inside the project
+  Scenario Outline: Latest snapshot stays inside the project with a linked <target>
     Given an empty temporary project directory
-    Then latest snapshot keeps writes inside the project
+    When the CLI writes through a linked <target>
+    Then the external marker is untouched and the snapshot stays local
+
+    Examples:
+      | target    |
+      | directory |
+      | file      |
 
   Scenario: Execute all blocks a suite whose manifest changes during replay
     Given a dedicated loopback endpoint for replay
-    Then execute all blocks a suite whose manifest changes during replay
+    When a later suite changes while execute all runs
+    Then the changed suite is blocked before any request
 
   Scenario: Execute all reports live progress in catalog and declaration order
     Given a dedicated loopback endpoint for replay
-    Then execute all reports live progress in catalog and declaration order
+    When execute all streams progress for mixed suites
+    Then the final report follows catalog order and excludes the browser suite

@@ -60,7 +60,7 @@ fn assert_carts_removed(url: &str) {
     }
 }
 
-#[cucumber::then("CLI replays the HTTP pilot and cleans up after an assertion failure")]
+#[cucumber::when("the HTTP pilot passes and then fails an assertion")]
 fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure(world: &mut crate::World) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pilot");
     let target = tempfile::tempdir().unwrap();
@@ -156,6 +156,13 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure(world: &m
         assert_carts_removed(&url);
     }
 
+    world.put((project, results, previous_run));
+}
+
+#[cucumber::then("the failed run map records the latest pilot result")]
+fn pilot_map(world: &mut crate::World) {
+    let (project, results, previous_run) =
+        world.take::<(tempfile::TempDir, std::path::PathBuf, serde_json::Value)>();
     assert_failed_pilot_run_map(project.path(), &results, previous_run.as_str().unwrap());
 }
 
@@ -231,10 +238,8 @@ fn catalog_cli(project: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-#[cucumber::then("bare commands and invalid selectors leave the previous report untouched")]
-fn bare_commands_and_invalid_selectors_leave_the_previous_report_untouched(
-    world: &mut crate::World,
-) {
+#[cucumber::when(expr = "the CLI receives {string}")]
+fn invoke_selector(world: &mut crate::World, command: String) {
     let project = world.take::<tempfile::TempDir>();
     let catalog = project.path().join(".matato-testing");
     let results = catalog.join("results");
@@ -243,30 +248,30 @@ fn bare_commands_and_invalid_selectors_leave_the_previous_report_untouched(
     fs::write(&report, b"previous report").unwrap();
     // Any discovery would fail on this directory.
     fs::write(catalog.join("suites"), b"not a directory").unwrap();
-    for name in ["describe", "execute"] {
-        let output = catalog_cli(project.path(), &[name]);
-        assert!(output.status.success(), "{output:?}");
-        let usage = String::from_utf8_lossy(&output.stdout);
-        assert!(usage.contains(name) && usage.contains("--all") && usage.contains("--id"));
-    }
-    for args in [
-        &["execute", "order-flow"][..],
-        &["execute", "--all", "--id", "health"],
-        &["execute", "--id", "*"],
-        &["execute", "--origin", "https://example.test"],
-        &["describe", "--suites", "--scenarios"],
-    ] {
-        let output = catalog_cli(project.path(), args);
-        assert_eq!(output.status.code(), Some(3), "{args:?}: {output:?}");
-    }
-    assert_eq!(fs::read(report).unwrap(), b"previous report");
+    let args: Vec<_> = command.split_whitespace().collect();
+    let output = catalog_cli(project.path(), &args);
+    world.put((output, fs::read(report).unwrap()));
 }
 
-#[cucumber::then("inventory lists saved scenarios and only named suites without bindings")]
-fn inventory_lists_saved_scenarios_and_only_named_suites_without_bindings(
-    world: &mut crate::World,
-) {
-    let project = world.take::<tempfile::TempDir>();
+#[cucumber::then(expr = "the CLI exits with {int} and leaves the previous report unchanged")]
+fn previous_report(world: &mut crate::World, expected: i32) {
+    let (output, report) = world.take::<(Output, Vec<u8>)>();
+    assert_eq!(output.status.code(), Some(expected), "{output:?}");
+    assert_eq!(report, b"previous report");
+}
+
+#[cucumber::then(expr = "usage for {word} is printed and the previous report is unchanged")]
+fn usage(world: &mut crate::World, name: String) {
+    let (output, report) = world.take::<(Output, Vec<u8>)>();
+    assert!(output.status.success(), "{output:?}");
+    let usage = String::from_utf8_lossy(&output.stdout);
+    assert!(usage.contains(&name) && usage.contains("--all") && usage.contains("--id"));
+    assert_eq!(report, b"previous report");
+}
+
+#[cucumber::given("a saved health scenario and a web suite without bindings")]
+fn saved_catalog(world: &mut crate::World) {
+    let project = tempfile::tempdir().unwrap();
     let root = project.path();
     save_http_entry(root, "scenarios", "health", &[("health", "/health")]);
     let suite = root.join(".matato-testing/suites/web/suite.json");
@@ -289,48 +294,77 @@ fn inventory_lists_saved_scenarios_and_only_named_suites_without_bindings(
     fs::create_dir(&results).unwrap();
     let report = results.join("latest.json");
     fs::write(&report, b"previous report").unwrap();
-    for (flags, ids) in [
-        (&["--suites"][..], "web\n"),
-        (&["--scenarios"], "health\nweb.view\nweb.edit\n"),
-        (&["--all", "--scenarios"], "health\nweb.view\nweb.edit\n"),
-        (&["--id", "web", "--scenarios"], "web.view\nweb.edit\n"),
-        (&["--id", "web.edit", "--scenarios"], "web.edit\n"),
-    ] {
-        let args = [&["describe"][..], flags].concat();
-        let output = catalog_cli(root, &args);
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), ids);
-    }
-    let output = catalog_cli(root, &["describe", "--all"]);
+    world.put(project);
+}
+
+#[cucumber::when(expr = "I describe the saved catalog with {string}")]
+fn describe_catalog(world: &mut crate::World, flags: String) {
+    let project = world.take::<tempfile::TempDir>();
+    let args: Vec<_> = std::iter::once("describe")
+        .chain(flags.split_whitespace())
+        .collect();
+    let output = catalog_cli(project.path(), &args);
+    let report = project.path().join(".matato-testing/results/latest.json");
+    world.put((output, fs::read(report).unwrap()));
+}
+
+#[cucumber::then(
+    expr = "the CLI lists only {string} in order and leaves the previous report unchanged"
+)]
+fn catalog_ids(world: &mut crate::World, ids: String) {
+    let (output, report) = world.take::<(Output, Vec<u8>)>();
+    assert!(output.status.success(), "{output:?}");
+    let expected = format!("{}\n", ids.replace(' ', "\n"));
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+    assert_eq!(report, b"previous report");
+}
+
+#[cucumber::then("both descriptions are visible and the previous report is unchanged")]
+fn catalog_details(world: &mut crate::World) {
+    let (output, report) = world.take::<(Output, Vec<u8>)>();
     assert!(output.status.success(), "{output:?}");
     let details = String::from_utf8(output.stdout).unwrap();
     assert!(details.contains("Check the endpoint."));
     assert!(details.contains("Check the settings page."));
     assert!(!details.contains("Saved browser origin"));
-    assert_eq!(fs::read(report).unwrap(), b"previous report");
+    assert_eq!(report, b"previous report");
 }
 
-#[cucumber::then("a directory id wins over a matching scenario")]
+#[cucumber::when("the CLI lists a suite sharing its ID with a scenario")]
 fn a_directory_id_wins_over_a_matching_scenario(world: &mut crate::World) {
     let project = world.take::<tempfile::TempDir>();
     let root = project.path();
     save_http_entry(root, "suites", "checkout", &[("health", "/checkout")]);
     save_http_entry(root, "suites", "health", &[("ping", "/health")]);
     let output = catalog_cli(root, &["describe", "--id", "health", "--scenarios"]);
+    world.put(output);
+}
+
+#[cucumber::then("only the suite member is listed")]
+fn listed_member(world: &mut crate::World) {
+    let output = world.take::<Output>();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"ping\n");
 }
 
-#[cucumber::then("duplicate scenario ids remain visible but cannot select a scenario")]
+#[cucumber::when("the CLI lists and selects a duplicated scenario ID")]
 fn duplicate_scenario_ids_remain_visible_but_cannot_select_a_scenario(world: &mut crate::World) {
     let project = world.take::<tempfile::TempDir>();
     let root = project.path();
     save_http_entry(root, "suites", "a", &[("ping", "/a")]);
     save_http_entry(root, "suites", "b", &[("ping", "/b")]);
     let list = catalog_cli(root, &["describe", "--scenarios"]);
+
+    let output = catalog_cli(root, &["describe", "--id", "ping"]);
+    world.put((list, output, project));
+}
+
+#[cucumber::then("both copies are listed and selection is rejected without results")]
+fn duplicate_selection(world: &mut crate::World) {
+    let (list, output, project) = world.take::<(Output, Output, tempfile::TempDir)>();
+    let root = project.path();
     assert!(list.status.success(), "{list:?}");
     assert_eq!(list.stdout, b"ping\nping\n");
-    let output = catalog_cli(root, &["describe", "--id", "ping"]);
     assert_eq!(output.status.code(), Some(3), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("ambiguous scenario ID"));
     assert!(!root.join(".matato-testing/results").exists());
@@ -491,60 +525,71 @@ fn saved_result(world: &mut crate::World, code: i32) {
     }
 }
 
-#[cucumber::then("latest snapshot keeps writes inside the project")]
-fn latest_snapshot_keeps_writes_inside_the_project(world: &mut crate::World) {
-    let parent = world.take::<tempfile::TempDir>();
-    for linked_directory in [true, false] {
-        let project = tempfile::tempdir_in(parent.path()).unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let marker = outside.path().join("marker");
-        fs::write(&marker, b"untouched").unwrap();
-        let http = TcpListener::bind("127.0.0.1:0").unwrap();
-        let origin = format!("http://{}", http.local_addr().unwrap());
-        save_http_entry(
-            project.path(),
-            "suites",
-            "health-check",
-            &[("health.ok", "/health")],
+#[cucumber::when(expr = "the CLI writes through a linked {word}")]
+fn latest_snapshot_keeps_writes_inside_the_project(world: &mut crate::World, target: String) {
+    let linked_directory = match target.as_str() {
+        "directory" => true,
+        "file" => false,
+        _ => panic!("unexpected target"),
+    };
+    let project = world.take::<tempfile::TempDir>();
+    let outside = tempfile::tempdir().unwrap();
+    let marker = outside.path().join("marker");
+    fs::write(&marker, b"untouched").unwrap();
+    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", http.local_addr().unwrap());
+    save_http_entry(
+        project.path(),
+        "suites",
+        "health-check",
+        &[("health.ok", "/health")],
+    );
+    let results = project.path().join(".matato-testing/results");
+    if linked_directory {
+        symlink(outside.path(), &results).unwrap();
+    } else {
+        fs::create_dir(&results).unwrap();
+        fs::set_permissions(&results, fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&marker, results.join("latest.json")).unwrap();
+    }
+    let server = thread::spawn(move || respond(receive_request(&http, "/health"), "200 OK"));
+    let output = Command::new(env!("CARGO_BIN_EXE_matato-testing"))
+        .current_dir(project.path())
+        .args(["execute", "--id", "health-check", "--origin", &origin])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    world.put((project, outside, output, linked_directory));
+}
+
+#[cucumber::then("the external marker is untouched and the snapshot stays local")]
+fn snapshot_location(world: &mut crate::World) {
+    let (project, outside, output, linked_directory) =
+        world.take::<(tempfile::TempDir, tempfile::TempDir, Output, bool)>();
+    let marker = outside.path().join("marker");
+    let results = project.path().join(".matato-testing/results");
+    assert_eq!(
+        output.status.code(),
+        Some(if linked_directory { 3 } else { 0 }),
+        "{output:?}"
+    );
+    assert_eq!(fs::read(&marker).unwrap(), b"untouched");
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+    let summary = std::str::from_utf8(&output.stdout).unwrap();
+    if linked_directory {
+        assert!(summary.contains("Report error:"), "{summary}");
+        assert!(!summary.contains("Report: "), "{summary}");
+    } else {
+        assert!(
+            !fs::symlink_metadata(results.join("latest.json"))
+                .unwrap()
+                .is_symlink()
         );
-        let results = project.path().join(".matato-testing/results");
-        if linked_directory {
-            symlink(outside.path(), &results).unwrap();
-        } else {
-            fs::create_dir(&results).unwrap();
-            fs::set_permissions(&results, fs::Permissions::from_mode(0o700)).unwrap();
-            symlink(&marker, results.join("latest.json")).unwrap();
-        }
-        let server = thread::spawn(move || respond(receive_request(&http, "/health"), "200 OK"));
-        let output = Command::new(env!("CARGO_BIN_EXE_matato-testing"))
-            .current_dir(project.path())
-            .args(["execute", "--id", "health-check", "--origin", &origin])
-            .output()
-            .unwrap();
-        server.join().unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(if linked_directory { 3 } else { 0 }),
-            "{output:?}"
-        );
-        assert_eq!(fs::read(&marker).unwrap(), b"untouched");
-        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
-        let summary = std::str::from_utf8(&output.stdout).unwrap();
-        if linked_directory {
-            assert!(summary.contains("Report error:"), "{summary}");
-            assert!(!summary.contains("Report: "), "{summary}");
-        } else {
-            assert!(
-                !fs::symlink_metadata(results.join("latest.json"))
-                    .unwrap()
-                    .is_symlink()
-            );
-            assert_eq!(latest_report(summary, &results)["status"], "pass");
-        }
+        assert_eq!(latest_report(summary, &results)["status"], "pass");
     }
 }
 
-#[cucumber::then("execute all blocks a suite whose manifest changes during replay")]
+#[cucumber::when("a later suite changes while execute all runs")]
 fn execute_all_blocks_a_suite_whose_manifest_changes_during_replay(world: &mut crate::World) {
     let http = world.take::<TcpListener>();
     let origin = format!("http://{}", http.local_addr().unwrap());
@@ -562,6 +607,13 @@ fn execute_all_blocks_a_suite_whose_manifest_changes_during_replay(world: &mut c
     });
 
     let output = catalog_cli(root, &["execute", "--all", "--origin", &origin]);
+    world.put((output, project, server.join().unwrap()));
+}
+
+#[cucumber::then("the changed suite is blocked before any request")]
+fn changed_suite(world: &mut crate::World) {
+    let (output, project, http) = world.take::<(Output, tempfile::TempDir, TcpListener)>();
+    let root = project.path();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
     let report = latest_report(&stdout, &root.join(".matato-testing/results"));
@@ -571,7 +623,7 @@ fn execute_all_blocks_a_suite_whose_manifest_changes_during_replay(world: &mut c
         report["suites"][1]["diagnostic"],
         "suite manifest changed during execution"
     );
-    let http = server.join().unwrap();
+
     http.set_nonblocking(true).unwrap();
     assert_eq!(
         http.accept().unwrap_err().kind(),
@@ -579,7 +631,7 @@ fn execute_all_blocks_a_suite_whose_manifest_changes_during_replay(world: &mut c
     );
 }
 
-#[cucumber::then("execute all reports live progress in catalog and declaration order")]
+#[cucumber::when("execute all streams progress for mixed suites")]
 fn execute_all_reports_live_progress_in_catalog_and_declaration_order(world: &mut crate::World) {
     let http = world.take::<TcpListener>();
     let origin = format!("http://{}", http.local_addr().unwrap());
@@ -663,6 +715,13 @@ fn execute_all_reports_live_progress_in_catalog_and_declaration_order(world: &mu
         .read_to_string(&mut stdout)
         .unwrap();
     let status = cli.0.wait().unwrap();
+    world.put((status, stdout, project));
+}
+
+#[cucumber::then("the final report follows catalog order and excludes the browser suite")]
+fn ordered_report(world: &mut crate::World) {
+    let (status, stdout, project) =
+        world.take::<(std::process::ExitStatus, String, tempfile::TempDir)>();
     assert_eq!(status.code(), Some(1));
     assert!(stdout.find("a-slow").unwrap() < stdout.find("order-flow").unwrap());
     let report = latest_report(&stdout, &project.path().join(".matato-testing/results"));

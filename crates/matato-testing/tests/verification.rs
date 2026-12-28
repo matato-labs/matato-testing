@@ -209,19 +209,28 @@ fn unreachable_before_replay(listener: TcpListener) {
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 
-#[cucumber::then("publishes exact full pass and replays without policy")]
-fn publishes_exact_full_pass_and_replays_without_policy(world: &mut crate::World) {
+#[cucumber::when("I stage and verify the widget suite")]
+fn publish(world: &mut crate::World) {
     let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let draft = project.draft();
     let id = project.stage(&draft);
-    assert!(!project.path(SUITE).exists());
+    let prematurely_published = project.path(SUITE).exists();
     let execute =
         |url: &str| project.cli(&["execute", "--id", "widget-check", "--url", url, "--verbose"]);
     read_report(execute(&project.url), 3);
     let second = project.stage(&draft);
     let server = fixture(listener, [HEALTH, CREATE, DELETE].repeat(3), |_| {});
     let (path, report) = project.verify(&id, 0);
+    world.put((project, second, server));
+    world.put((draft, prematurely_published, path, report));
+}
+#[cucumber::then("the exact manifest is published with the verification receipt")]
+fn publication(world: &mut crate::World) {
+    let (draft, prematurely_published, path, report) =
+        world.take::<(Value, bool, PathBuf, String)>();
+    let (project, second, server) = world.take::<(Project, String, JoinHandle<bool>)>();
+    assert!(!prematurely_published);
     for expected in [
         "Scenario health: pass",
         "Scenario widget: pass",
@@ -254,19 +263,43 @@ fn publishes_exact_full_pass_and_replays_without_policy(world: &mut crate::World
             .to_str()
             .unwrap()
     );
+    world.put((server, receipt));
+    world.put((path, verification));
+    world.put((project, second));
+}
+#[cucumber::when("I verify a competing draft and replay all suites without bindings")]
+fn competing_draft(world: &mut crate::World) {
+    let (project, second) = world.take::<(Project, String)>();
+    let execute =
+        |url: &str| project.cli(&["execute", "--id", "widget-check", "--url", url, "--verbose"]);
     read_report(execute("http://127.0.0.1:1/"), 2);
     let (collision, _) = project.verify(&second, 3);
-    assert_ne!(collision, path);
-    assert_eq!(fs::read(&sidecar_path).unwrap(), verification);
+
     fs::remove_file(project.path("fixture.json")).unwrap();
 
     let (path, report) = read_report(project.cli(&["execute", "--all"]), 2);
+    world.put((project, collision, path, report));
+}
+#[cucumber::then("the receipt is unchanged and the HTTP suite is excluded")]
+fn collision(world: &mut crate::World) {
+    let (project, collision, path, report) = world.take::<(Project, PathBuf, PathBuf, String)>();
+    let (initial, verification) = world.take::<(PathBuf, Vec<u8>)>();
+    assert_ne!(collision, initial);
+    assert_eq!(
+        fs::read(project.path(&format!("{SUITE}/verification.json"))).unwrap(),
+        verification
+    );
     let exclusion = "excluded: HTTP suite requires --url";
     assert!(report.contains(exclusion), "{report}");
     let latest: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(latest["suites"][0]["status"], "excluded");
     assert_eq!(latest["suites"][0]["diagnostic"], exclusion);
 
+    world.put(project);
+}
+#[cucumber::when("I add a direct suite without supplying its origin")]
+fn direct_without_origin(world: &mut crate::World) {
+    let project = world.take::<Project>();
     // widget-check sorts first and has its verified binding. It must not run.
     save_scenario(
         &project,
@@ -275,6 +308,11 @@ fn publishes_exact_full_pass_and_replays_without_policy(world: &mut crate::World
         }]}),
     );
     let before = project.cli(&["execute", "--all", "--url", &project.url]);
+    world.put((project, before));
+}
+#[cucumber::then("replay stops before running either suite")]
+fn blocked_replay(world: &mut crate::World) {
+    let (project, before) = world.take::<(Project, Output)>();
     assert!(
         before.stderr.is_empty(),
         "unexpected replay progress: {before:?}"
@@ -285,92 +323,117 @@ fn publishes_exact_full_pass_and_replays_without_policy(world: &mut crate::World
         "{report}"
     );
 
+    world.put(project);
+}
+#[cucumber::when("I replay the widget suite with valid, altered and missing receipts")]
+fn replay_receipts(world: &mut crate::World) {
+    let project = world.take::<Project>();
+    let (server, receipt) = world.take::<(JoinHandle<bool>, Value)>();
+    let sidecar_path = project.path(&format!("{SUITE}/verification.json"));
+    let execute =
+        |url: &str| project.cli(&["execute", "--id", "widget-check", "--url", url, "--verbose"]);
     let (_, report) = read_report(execute(&project.url), 0);
-    assert!(report.contains("Scenario widget: pass"));
-    assert!(!server.join().unwrap(), "fixture still has an owned widget");
     let mut tampered_receipt = receipt;
     tampered_receipt["fixture_policy"] = json!("0".repeat(64));
     fs::write(&sidecar_path, tampered_receipt.to_string()).unwrap();
-    let (_, report) = read_report(execute(&project.url), 2);
-    assert!(report.contains("invalid or mismatched suite verification"));
+    let (_, tampered) = read_report(execute(&project.url), 2);
     fs::remove_file(sidecar_path).unwrap();
-    let (_, report) = read_report(execute(&project.url), 2);
-    assert!(report.contains("verification evidence required"));
+    let (_, missing) = read_report(execute(&project.url), 2);
+    world.put((report, server, tampered, missing));
 }
 
-#[cucumber::then("versioned and untyped manifests do not reach replay or stage")]
-fn versioned_and_untyped_manifests_do_not_reach_replay_or_stage(world: &mut crate::World) {
-    let listener = world.take::<TcpListener>();
-    listener.set_nonblocking(true).unwrap();
-    let project = Project::new(&listener);
-    let path = project.path(&format!("{SUITE}/suite.json"));
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let draft = project.draft();
-    let mut outer_version = draft.clone();
-    change_manifest(&mut outer_version, |manifest| {
-        manifest["version"] = json!(4)
-    });
-    let old = outer_version["files"]["suite.json"]["content"]
-        .as_str()
-        .unwrap();
-    let mut nested_version = draft.clone();
-    change_manifest(&mut nested_version, |manifest| {
-        manifest["recipe"]["version"] = Value::Null
-    });
-    let nested = nested_version["files"]["suite.json"]["content"]
-        .as_str()
-        .unwrap();
-    let old_recipe = serde_json::from_str::<Value>(old).unwrap()["recipe"].to_string();
-    let old_browser = json!({"version":3,"id":"widget-check","kind":"browser",
-    "origin":project.url,"fixture":"shop","fixture_check_path":"/state","scenarios":[
-        {"id":"home","steps":[{"id":"open","action":"navigate","path":"/"}]}
-    ]})
-    .to_string();
-    for (manifest, binding) in [
-        (old, vec!["--url", &project.url]),
-        (nested, vec!["--url", &project.url]),
-        (&old_recipe, vec!["--url", &project.url]),
-        (
-            &old_browser,
-            vec!["--url", &project.url, "--fixture", "shop"],
-        ),
-    ] {
-        fs::write(&path, manifest).unwrap();
-        let mut args = vec!["execute", "--id", "widget-check"];
-        args.extend(binding);
-        let (_, report) = read_report(project.cli(&args), 2);
-        assert!(
-            report.contains("invalid or unsupported suite manifest"),
-            "{report}"
-        );
-    }
-    for draft in [&outer_version, &nested_version] {
-        assert!(project.try_stage(draft).is_err());
-    }
+#[cucumber::then(
+    "the published suite passes and rejects tampered or missing verification evidence"
+)]
+fn check_publish(world: &mut crate::World) {
+    let (report, server, tampered, missing) =
+        world.take::<(String, JoinHandle<bool>, String, String)>();
+    assert!(report.contains("Scenario widget: pass"));
+    assert!(!server.join().unwrap(), "fixture still has an owned widget");
+    assert!(tampered.contains("invalid or mismatched suite verification"));
+    assert!(missing.contains("verification evidence required"));
+}
 
-    let mut current = draft.clone();
-    change_manifest(&mut current, |manifest| {
-        manifest["id"] = json!("current");
-        manifest["recipe"]["id"] = json!("current");
-    });
-    let current_path = project.path(".matato-testing/suites/current/suite.json");
-    fs::create_dir_all(current_path.parent().unwrap()).unwrap();
+#[cucumber::when(expr = "I replay a {word} manifest and inspect versioned drafts")]
+fn legacy_manifest(world: &mut crate::World, kind: String) {
+    let listener = world.take::<TcpListener>();
+    let project = Project::new(&listener);
+    let mut draft = project.draft();
+    let mut args = vec!["execute", "--id", "widget-check", "--url", &project.url];
+    let versioned = match kind.as_str() {
+        "versioned" => {
+            change_manifest(&mut draft, |m| m["version"] = json!(4));
+            true
+        }
+        "nested-version" => {
+            change_manifest(&mut draft, |m| m["recipe"]["version"] = Value::Null);
+            true
+        }
+        "untyped" => {
+            change_manifest(&mut draft, |m| *m = m["recipe"].take());
+            false
+        }
+        "legacy-browser" => {
+            args.extend(["--fixture", "shop"]);
+            change_manifest(&mut draft, |m| {
+                *m = json!({"version":3,"id":"widget-check","kind":"browser",
+                "origin":project.url,"fixture":"shop","fixture_check_path":"/state","scenarios":[
+                {"id":"home","steps":[{"id":"open","action":"navigate","path":"/"}]}
+                ]})
+            });
+            false
+        }
+        _ => panic!("unknown manifest"),
+    };
+    fs::create_dir_all(project.path(SUITE)).unwrap();
     fs::write(
-        &current_path,
-        current["files"]["suite.json"]["content"].as_str().unwrap(),
+        project.path(&format!("{SUITE}/suite.json")),
+        draft["files"]["suite.json"]["content"].as_str().unwrap(),
     )
     .unwrap();
-    for legacy in [old, nested] {
-        fs::write(&path, legacy).unwrap();
-        let output = project.cli(&["describe", "--id", "widget-check"]);
+    let output = project.cli(&args);
+    if versioned {
+        let staged = project.try_stage(&draft);
+        let mut current = project.draft();
+        change_manifest(&mut current, |m| {
+            m["id"] = json!("current");
+            m["recipe"]["id"] = json!("current");
+        });
+        let dir = project.path(".matato-testing/suites/current");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("suite.json"),
+            current["files"]["suite.json"]["content"].as_str().unwrap(),
+        )
+        .unwrap();
+        world.put((
+            staged,
+            project.cli(&["describe", "--id", "widget-check"]),
+            project.cli(&["describe", "--id", "health"]),
+        ));
+    }
+    world.put((project, listener, output));
+}
+
+#[cucumber::then(expr = "the {word} manifest is rejected before fixture IO")]
+fn check_legacy_manifest(world: &mut crate::World, kind: String) {
+    let (_project, listener, output) = world.take::<(Project, TcpListener, Output)>();
+    let (_, report) = read_report(output, 2);
+    assert!(
+        report.contains("invalid or unsupported suite manifest"),
+        "{report}"
+    );
+    if matches!(kind.as_str(), "versioned" | "nested-version") {
+        let (staged, output, current) =
+            world.take::<(Result<String, &'static str>, Output, Output)>();
+        assert!(staged.is_err());
         assert_eq!(output.status.code(), Some(3), "{output:?}");
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(error.contains("malformed suite manifest"), "{error}");
-        let output = project.cli(&["describe", "--id", "health"]);
-        assert!(output.status.success(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stdout).contains("Suite: current"));
+        assert!(current.status.success(), "{current:?}");
+        assert!(String::from_utf8_lossy(&current.stdout).contains("Suite: current"));
     }
-    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    unreachable_before_replay(listener);
 }
 
 fn save_scenario(project: &Project, suite: &Value) -> PathBuf {
@@ -382,64 +445,73 @@ fn save_scenario(project: &Project, suite: &Value) -> PathBuf {
     manifest
 }
 
-#[cucumber::then("blocks out of scope or unowned writes before any fixture io")]
-fn blocks_out_of_scope_or_unowned_writes_before_any_fixture_io(world: &mut crate::World) {
+#[cucumber::when(expr = "I submit a draft with {word}")]
+fn submit_draft(world: &mut crate::World, defect: String) {
     let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
-    let draft = project.draft();
-    let original = project.stage(&draft);
-    project.policy(
-        json!({"url":"http://127.0.0.1:1/","get":["/health"],"resources":{"/widgets":"/id"}}),
-    );
-    let (_, report) = project.verify(&original, 2);
-    assert!(report.contains("operator fixture policy"));
-    project.policy(json!({"url":project.url,"get":["/health"],"resources":{"/widgets":"/id"}}));
-    let mut missing = draft.clone();
-    change_manifest(&mut missing, |m| {
-        m["recipe"]["scenarios"][1]
-            .as_object_mut()
-            .unwrap()
-            .remove("cleanup");
-    });
-    let (_, report) = project.verify(&project.stage(&missing), 2);
-    assert!(report.contains("required cleanup"));
-    let mut outside = draft.clone();
-    change_manifest(&mut outside, |m| {
-        m["recipe"]["scenarios"][0]["steps"][0]["path"] = json!("/other")
-    });
-    project.verify(&project.stage(&outside), 2);
-    let mut query = draft.clone();
-    change_manifest(&mut query, |m| {
-        m["recipe"]["scenarios"][0]["steps"][0]["query"] = json!([["mode", "other"]]);
-    });
-    assert!(project.try_stage(&query).is_err());
-    let mut auth_config = draft.clone();
-    change_manifest(&mut auth_config, |m| {
-        m["recipe"]["authentication"] = json!([])
-    });
-    assert!(project.try_stage(&auth_config).is_err());
-    let mut auth_step = draft.clone();
-    change_manifest(&mut auth_step, |m| {
-        m["recipe"]["scenarios"][0]["steps"][0]["auth"] =
-            json!({"method":"bearer","primitive":"user","primitive_id":"operator"});
-    });
-    assert!(project.try_stage(&auth_step).is_err());
-    let mut socket = draft.clone();
-    change_manifest(&mut socket, |m| {
-        m["recipe"]["scenarios"][0]["steps"][0] = json!({"id":"connect","connection":"events",
-            "websocket":{"action":"connect","path":"/events"}});
-    });
-    assert!(project.try_stage(&socket).is_err());
-    let mut executable = draft;
-    executable["files"]["not-run"] = json!({"content":"must not run", "executable":true});
-    let (_, report) = project.verify(&project.stage(&executable), 2);
-    assert!(report.contains("no candidate executables"));
+    let mut draft = project.draft();
+    match defect.as_str() {
+        "policy-mismatch" => (),
+        "missing-cleanup" => change_manifest(&mut draft, |m| {
+            m["recipe"]["scenarios"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("cleanup");
+        }),
+        "outside-path" => change_manifest(&mut draft, |m| {
+            m["recipe"]["scenarios"][0]["steps"][0]["path"] = json!("/other")
+        }),
+        "query" => change_manifest(&mut draft, |m| {
+            m["recipe"]["scenarios"][0]["steps"][0]["query"] = json!([["mode", "other"]])
+        }),
+        "auth-config" => change_manifest(&mut draft, |m| m["recipe"]["authentication"] = json!([])),
+        "auth-step" => change_manifest(&mut draft, |m| {
+            m["recipe"]["scenarios"][0]["steps"][0]["auth"] =
+                json!({"method":"bearer","primitive":"user","primitive_id":"operator"})
+        }),
+        "socket" => change_manifest(
+            &mut draft,
+            |m| m["recipe"]["scenarios"][0]["steps"][0] = json!({"id":"connect","connection":"events","websocket":{"action":"connect","path":"/events"}}),
+        ),
+        "executable" => {
+            draft["files"]["not-run"] = json!({"content":"must not run","executable":true})
+        }
+        _ => panic!("unknown defect"),
+    }
+    let staged = project.try_stage(&draft);
+    if defect == "policy-mismatch" {
+        project.policy(
+            json!({"url":"http://127.0.0.1:1/","get":["/health"],"resources":{"/widgets":"/id"}}),
+        );
+    }
+    let result = staged.map(|id| project.verify(&id, 2).1);
+    world.put((project, listener, defect, result));
+}
+
+#[cucumber::then(expr = "{word} rejects the draft without publication or fixture IO")]
+fn check_submission(world: &mut crate::World, phase: String) {
+    let (project, listener, defect, result) =
+        world.take::<(Project, TcpListener, String, Result<String, &'static str>)>();
+    match phase.as_str() {
+        "staging" => assert!(result.is_err()),
+        "verification" => {
+            let report = result.unwrap();
+            match defect.as_str() {
+                "policy-mismatch" => assert!(report.contains("operator fixture policy")),
+                "missing-cleanup" => assert!(report.contains("required cleanup")),
+                "executable" => assert!(report.contains("no candidate executables")),
+                "outside-path" => (),
+                _ => panic!("unknown verification defect"),
+            }
+        }
+        _ => panic!("unknown phase"),
+    }
     unreachable_before_replay(listener);
     assert!(!project.path(SUITE).exists());
 }
 
-#[cucumber::then("failed assertion keeps feedback and allows only one bounded revision")]
-fn failed_assertion_keeps_feedback_and_allows_only_one_bounded_revision(world: &mut crate::World) {
+#[cucumber::when("I verify a draft against a failing health check")]
+fn revise_candidate(world: &mut crate::World) {
     let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let draft = project.draft();
@@ -448,31 +520,56 @@ fn failed_assertion_keeps_feedback_and_allows_only_one_bounded_revision(world: &
     requests.extend([HEALTH, CREATE, DELETE]);
     let server = fixture(listener, requests, |_| {});
     let (first, report) = project.verify(&id, 1);
+    world.put((draft, server, first));
+    world.put((project, id, report));
+}
+#[cucumber::then("the report preserves feedback without publication")]
+fn failed_health(world: &mut crate::World) {
+    let (project, id, report) = world.take::<(Project, String, String)>();
     assert!(report.contains("Scenario health: fail"));
     assert!(report.contains("Scenario widget: pass"));
     assert!(!project.path(SUITE).exists());
-    let (_, report) = project.verify(&id, 2);
-    assert!(report.contains("candidate already attempted"));
+    world.put((project, id));
+}
+#[cucumber::when("I retry the candidate and verify a revision")]
+fn verify_revision(world: &mut crate::World) {
+    let (project, id) = world.take::<(Project, String)>();
+    let (_, retry) = project.verify(&id, 2);
     let revise = |id| planning::revise(project.dir.path(), id);
     let revised = revise(&id).unwrap();
-    assert!(revise(&id).is_err());
-    assert!(revise(&revised).is_err());
+    let original_retry = revise(&id).is_err();
+    let revised_retry = revise(&revised).is_err();
     let revised_manifest = project.path(&format!("{DRAFTS}/{revised}/candidate/suite.json"));
-    assert_eq!(
-        fs::read_to_string(revised_manifest).unwrap(),
-        draft["files"]["suite.json"]["content"]
-    );
+    world.put((retry, fs::read_to_string(revised_manifest).unwrap()));
     fs::copy(project.path("fixture.json"), project.path("copy.json")).unwrap();
     let (wrong_policy, report) = project.verify_with_policy(&revised, "copy.json", 2);
+    let (latest, _) = project.verify(&revised, 0);
+    world.put((report, wrong_policy, latest, original_retry, revised_retry));
+}
+
+#[cucumber::then("the retry is refused and the revision preserves the manifest")]
+fn check_revision(world: &mut crate::World) {
+    let (retry, manifest) = world.take::<(String, String)>();
+    assert!(retry.contains("candidate already attempted"));
+    let (draft, server, first) = world.take::<(Value, JoinHandle<bool>, PathBuf)>();
+    assert_eq!(manifest, draft["files"]["suite.json"]["content"]);
+    world.put((server, first));
+}
+
+#[cucumber::then("the revised run has a distinct report and only one revision is allowed")]
+fn check_revise_candidate(world: &mut crate::World) {
+    let (server, first) = world.take::<(JoinHandle<bool>, PathBuf)>();
+    let (report, wrong_policy, latest, original_retry, revised_retry) =
+        world.take::<(String, PathBuf, PathBuf, bool, bool)>();
     assert!(report.contains("operator fixture policy"));
     assert_ne!(wrong_policy, first);
-    let (latest, _) = project.verify(&revised, 0);
+    assert!(original_retry && revised_retry);
     assert_ne!(first, latest);
     server.join().unwrap();
 }
 
-#[cucumber::then("failed cleanup keeps diagnostics and never publishes")]
-fn failed_cleanup_keeps_diagnostics_and_never_publishes(world: &mut crate::World) {
+#[cucumber::when("the fixture fails to delete the widget during verification")]
+fn cleanup_failure(world: &mut crate::World) {
     let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let draft = project.draft();
@@ -483,17 +580,31 @@ fn failed_cleanup_keeps_diagnostics_and_never_publishes(world: &mut crate::World
         |_| {},
     );
     let (_, report) = project.verify(&id, 2);
+    let revision = planning::revise(project.dir.path(), &id);
+    world.put((project, report, server, revision));
+}
+
+#[cucumber::then("cleanup diagnostics remain and publication and revision are blocked")]
+fn check_cleanup_failure(world: &mut crate::World) {
+    let (project, report, server, revision) = world.take::<(
+        Project,
+        String,
+        JoinHandle<bool>,
+        Result<String, &'static str>,
+    )>();
     assert!(report.contains("cleanup failed"), "{report}");
     assert!(!project.path(SUITE).exists());
-    assert!(planning::revise(project.dir.path(), &id).is_err());
+    assert!(revision.is_err());
     assert!(
         server.join().unwrap(),
         "fixture should still have the widget"
     );
 }
 
-#[cucumber::then("stale references and candidate mutation cannot publish")]
-fn stale_references_and_candidate_mutation_cannot_publish(world: &mut crate::World) {
+#[cucumber::when(
+    "a reference changes before verification and a restaged manifest changes during replay"
+)]
+fn stale_inputs(world: &mut crate::World) {
     let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let input = project.path("fixture-note.txt");
@@ -502,8 +613,7 @@ fn stale_references_and_candidate_mutation_cannot_publish(world: &mut crate::Wor
     draft["references"] = json!(["fixture-note.txt"]);
     let id = project.stage(&draft);
     fs::write(input, "changed state").unwrap();
-    let (first, report) = project.verify(&id, 2);
-    assert!(report.contains("covered inputs are invalid or changed"));
+    let (first, stale) = project.verify(&id, 2);
     let id = project.stage(&draft);
     let manifest = project.path(&format!("{DRAFTS}/{id}/candidate/suite.json"));
     let server = fixture(listener, vec![HEALTH, CREATE, DELETE], move |index| {
@@ -512,15 +622,25 @@ fn stale_references_and_candidate_mutation_cannot_publish(world: &mut crate::Wor
         }
     });
     let (latest, report) = project.verify(&id, 2);
+    world.put((project, server, first, latest, report, stale));
+}
+
+#[cucumber::then(
+    "both stale inputs have separate reports and the passing replay stays unpublished"
+)]
+fn check_stale_inputs(world: &mut crate::World) {
+    let (project, server, first, latest, report, stale) =
+        world.take::<(Project, JoinHandle<bool>, PathBuf, PathBuf, String, String)>();
     assert!(report.contains("Scenario widget: pass"), "{report}");
     assert!(report.contains("covered inputs are invalid or changed"));
+    assert!(stale.contains("covered inputs are invalid or changed"));
     assert_ne!(first, latest);
     assert!(!project.path(SUITE).exists());
     server.join().unwrap();
 }
 
-#[cucumber::then("replaced policy during replay is stale even with identical bytes")]
-fn replaced_policy_during_replay_is_stale_even_with_identical_bytes(world: &mut crate::World) {
+#[cucumber::when("an identical copy replaces the policy during verification")]
+fn replace_policy(world: &mut crate::World) {
     let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let id = project.stage(&project.draft());
@@ -533,6 +653,12 @@ fn replaced_policy_during_replay_is_stale_even_with_identical_bytes(world: &mut 
         }
     });
     let (_, report) = project.verify(&id, 2);
+    world.put((project, server, report));
+}
+
+#[cucumber::then("the passing widget replay reports a stale policy and stays unpublished")]
+fn check_replace_policy(world: &mut crate::World) {
+    let (project, server, report) = world.take::<(Project, JoinHandle<bool>, String)>();
     assert!(report.contains("Scenario widget: pass"), "{report}");
     assert!(report.contains("including fixture policy"));
     assert!(!project.path(SUITE).exists());

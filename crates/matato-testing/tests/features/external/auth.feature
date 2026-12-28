@@ -3,28 +3,50 @@ Feature: HTTP credentials
 
   Scenario: A single HTTP config publishes JSON and polls for the job result
     Given a nonblocking loopback endpoint for authenticated replay
-    Then a single HTTP config publishes JSON and polls for the job result
+    When I describe and execute the authenticated publish and poll job
+    Then the job passes without persisting or displaying credentials
 
-  Scenario: Endpoint token is shared across scenarios but selection only loads its identities
+  Scenario Outline: Only identities needed by <selector> are loaded
     Given a nonblocking loopback endpoint for authenticated replay
-    Then endpoint token is shared across scenarios but selection only loads its identities
+    When I execute <selector> with only its required credentials
+    Then one login serves <count> selected scenarios and cleanup succeeds
+
+    Examples:
+      | selector     | count |
+      | widget-check | 2     |
+      | first        | 1     |
 
   Scenario: Bad suite setup skips steps and cleanup while other suites run
     Given a nonblocking loopback endpoint for authenticated replay
-    Then bad suite setup skips steps and cleanup while other suites run
+    When I replay two suites with a missing credential in the first
+    Then the first suite skips replay and cleanup while the second passes
 
   Scenario: Cancelling an inflight login reports cancellation without replay
     Given a nonblocking loopback endpoint for authenticated replay
-    Then cancelling an inflight login reports cancellation without replay
+    When I interrupt the CLI during login
+    Then the report records cancellation and no replay requests follow
 
-  Scenario: Login redirects and invalid tokens block without bearer traffic
+  Scenario Outline: Login with HTTP <code> blocks bearer traffic
     Given a nonblocking loopback endpoint for authenticated replay
-    Then login redirects and invalid tokens block without bearer traffic
+    When login returns HTTP <code> with an invalid token and a redirect location
+    Then the <failure> diagnostic excludes the token and no bearer request follows
 
-  Scenario: Bearer preflight checks both origins before sending login credentials
+    Examples:
+      | code | failure |
+      | 307  | status  |
+      | 200  | token   |
+
+  Scenario Outline: Bearer preflight checks the <origin> origin
     Given a nonblocking loopback endpoint for authenticated replay
-    Then bearer preflight checks both origins before sending login credentials
+    When I use localhost for the <origin> origin
+    Then preflight rejects the destination before login or replay
+
+    Examples:
+      | origin |
+      | app    |
+      | login  |
 
   Scenario: An authority in a request path blocks before login or replay
     Given a nonblocking loopback endpoint for authenticated replay
-    Then an authority in a request path blocks before login or replay
+    When I execute an authenticated request with an authority in its path
+    Then manifest validation prevents both login and replay

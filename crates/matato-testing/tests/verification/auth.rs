@@ -37,8 +37,8 @@ fn send_response(mut stream: TcpStream, status: u16, headers: &str, body: &str) 
     write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}", body.len()).unwrap();
 }
 
-#[cucumber::then("a single HTTP config publishes JSON and polls for the job result")]
-fn a_single_http_config_publishes_json_and_polls_for_the_job_result(world: &mut crate::World) {
+#[cucumber::when("I describe and execute the authenticated publish and poll job")]
+fn publish_job(world: &mut crate::World) {
     let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     fs::remove_file(project.path("fixture.json")).unwrap();
@@ -64,8 +64,6 @@ fn a_single_http_config_publishes_json_and_polls_for_the_job_result(world: &mut 
     ]}]});
     let manifest = save_scenario(&project, &suite);
     let review = project.cli(&["describe", "--id", "publish-and-poll"]);
-    assert!(review.status.success(), "{review:?}");
-    assert!(String::from_utf8_lossy(&review.stdout).contains("A job returns its original value."));
     let server = thread::spawn(move || serve_job(&listener));
     let output = project
         .cli_command(&["execute", "--all", "--origin", &project.url, "--verbose"])
@@ -74,6 +72,15 @@ fn a_single_http_config_publishes_json_and_polls_for_the_job_result(world: &mut 
         .env("MATATO_JOB_READER", "job-reader-token")
         .output()
         .unwrap();
+    world.put((project, review, manifest, suite, output, server));
+}
+
+#[cucumber::then("the job passes without persisting or displaying credentials")]
+fn check_publish_job(world: &mut crate::World) {
+    let (_project, review, manifest, suite, output, server) =
+        world.take::<(Project, Output, PathBuf, Value, Output, JoinHandle<()>)>();
+    assert!(review.status.success(), "{review:?}");
+    assert!(String::from_utf8_lossy(&review.stdout).contains("A job returns its original value."));
     let progress = String::from_utf8_lossy(&output.stderr).into_owned();
     let (path, report) = read_report(output, 0);
     assert!(report.contains("Scenario publish-and-poll: pass"));
@@ -163,12 +170,15 @@ fn oauth_exchange(listener: TcpListener) {
     unreachable_before_replay(listener);
 }
 
-#[cucumber::then(
-    "endpoint token is shared across scenarios but selection only loads its identities"
-)]
-fn endpoint_token_is_shared_across_scenarios_but_selection_only_loads_its_identities(
-    world: &mut crate::World,
-) {
+struct AuthReplay {
+    app: TcpListener,
+    login: TcpListener,
+    trace: String,
+    snapshot: String,
+}
+
+#[cucumber::when(expr = "I execute {word} with only its required credentials")]
+fn selected(world: &mut crate::World, selector: String) {
     let app = world.take::<TcpListener>();
     let oauth = loopback();
     let project = Project::new(&app);
@@ -195,65 +205,76 @@ fn endpoint_token_is_shared_across_scenarios_but_selection_only_loads_its_identi
     });
     save_suite(&project, &suite);
     let login_origin = format!("http://{}", oauth.local_addr().unwrap());
-    for (selector, full) in [("widget-check", true), ("first", false)] {
-        let oauth = oauth.try_clone().unwrap();
-        let login = thread::spawn(move || oauth_exchange(oauth));
-        let app = app.try_clone().unwrap();
-        let server = thread::spawn(move || {
-            let calls = [
-                ("GET /first", "Bearer billing-token", 200),
-                ("DELETE /owned", "Bearer cleanup-token", 204),
-                ("GET /second", "Bearer billing-token", 401),
-                ("GET /owner", "Bearer owner-token", 200),
-            ];
-            for (line, bearer, status) in calls.into_iter().take(if full { 4 } else { 2 }) {
-                let mut stream = accept(&app, line);
-                let (headers, body) = read_request(&mut stream, line);
-                assert_eq!(headers["authorization"], bearer);
-                assert!(body.is_empty());
-                send_response(stream, status, "", "");
-            }
-        });
-        let mut command = project.cli_command(&[
-            "execute",
-            "--id",
-            selector,
-            "--origin",
-            &project.url,
-            "--auth-origin",
-            &login_origin,
-            "--verbose",
-        ]);
-        command
-            .env("MATATO_OAUTH_SECRET", "form credential+&=%é")
-            .env("MATATO_CLEANUP_TOKEN", "cleanup-token");
-        if full {
-            command.env("MATATO_OWNER_TOKEN", "owner-token");
-        } else {
-            command.env_remove("MATATO_OWNER_TOKEN");
+    let full = selector == "widget-check";
+    let token_listener = oauth.try_clone().unwrap();
+    let login = thread::spawn(move || oauth_exchange(token_listener));
+    let peer = app.try_clone().unwrap();
+    let server = thread::spawn(move || {
+        let calls = [
+            ("GET /first", "Bearer billing-token", 200),
+            ("DELETE /owned", "Bearer cleanup-token", 204),
+            ("GET /second", "Bearer billing-token", 401),
+            ("GET /owner", "Bearer owner-token", 200),
+        ];
+        for (line, bearer, status) in calls.into_iter().take(if full { 4 } else { 2 }) {
+            let mut stream = accept(&peer, line);
+            let (headers, body) = read_request(&mut stream, line);
+            assert_eq!(headers["authorization"], bearer);
+            assert!(body.is_empty());
+            send_response(stream, status, "", "");
         }
-        let (path, report) = read_report(command.output().unwrap(), 0);
-        login.join().unwrap();
-        server.join().unwrap();
-        assert_eq!(
-            report
-                .matches("Authentication widget-check/client/billing (setup): pass")
-                .count(),
-            1
-        );
-        let snapshot: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(
-            snapshot["suites"][0]["scenarios"].as_array().unwrap().len(),
-            if full { 2 } else { 1 }
-        );
-        assert_eq!(snapshot["suites"][0]["cleanup"], "passed");
+    });
+    let mut command = project.cli_command(&[
+        "execute",
+        "--id",
+        &selector,
+        "--origin",
+        &project.url,
+        "--auth-origin",
+        &login_origin,
+        "--verbose",
+    ]);
+    command
+        .env("MATATO_OAUTH_SECRET", "form credential+&=%é")
+        .env("MATATO_CLEANUP_TOKEN", "cleanup-token");
+    if full {
+        command.env("MATATO_OWNER_TOKEN", "owner-token");
+    } else {
+        command.env_remove("MATATO_OWNER_TOKEN");
     }
-    unreachable_before_replay(oauth);
-    unreachable_before_replay(app);
+    let (path, report) = read_report(command.output().unwrap(), 0);
+    login.join().unwrap();
+    server.join().unwrap();
+    world.put(AuthReplay {
+        app,
+        login: oauth,
+        trace: report,
+        snapshot: fs::read_to_string(path).unwrap(),
+    });
 }
 
-#[cucumber::then("bad suite setup skips steps and cleanup while other suites run")]
-fn bad_suite_setup_skips_steps_and_cleanup_while_other_suites_run(world: &mut crate::World) {
+#[cucumber::then(expr = "one login serves {int} selected scenarios and cleanup succeeds")]
+fn check_selected(world: &mut crate::World, count: usize) {
+    let replay = world.take::<AuthReplay>();
+    assert_eq!(
+        replay
+            .trace
+            .matches("Authentication widget-check/client/billing (setup): pass")
+            .count(),
+        1
+    );
+    let snapshot: Value = serde_json::from_str(&replay.snapshot).unwrap();
+    assert_eq!(
+        snapshot["suites"][0]["scenarios"].as_array().unwrap().len(),
+        count
+    );
+    assert_eq!(snapshot["suites"][0]["cleanup"], "passed");
+    unreachable_before_replay(replay.login);
+    unreachable_before_replay(replay.app);
+}
+
+#[cucumber::when("I replay two suites with a missing credential in the first")]
+fn missing_credential(world: &mut crate::World) {
     let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let suite = json!({"kind":"http","id":"widget-check",
@@ -278,6 +299,13 @@ fn bad_suite_setup_skips_steps_and_cleanup_while_other_suites_run(world: &mut cr
         .env_remove("MATATO_UNSET_TEST_TOKEN")
         .output()
         .unwrap();
+    world.put((project, output, server, listener));
+}
+
+#[cucumber::then("the first suite skips replay and cleanup while the second passes")]
+fn check_missing_credential(world: &mut crate::World) {
+    let (_project, output, server, listener) =
+        world.take::<(Project, Output, JoinHandle<bool>, TcpListener)>();
     let (path, trace) = read_report(output, 2);
     server.join().unwrap();
     assert!(
@@ -304,8 +332,8 @@ fn bad_suite_setup_skips_steps_and_cleanup_while_other_suites_run(world: &mut cr
     unreachable_before_replay(listener);
 }
 
-#[cucumber::then("cancelling an inflight login reports cancellation without replay")]
-fn cancelling_an_inflight_login_reports_cancellation_without_replay(world: &mut crate::World) {
+#[cucumber::when("I interrupt the CLI during login")]
+fn cancel_login(world: &mut crate::World) {
     let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     save_suite(
@@ -329,6 +357,12 @@ fn cancelling_an_inflight_login_reports_cancellation_without_replay(world: &mut 
     let signal = unsafe { libc::kill(worker.id() as libc::pid_t, libc::SIGINT) };
     let output = worker.wait_with_output().unwrap();
     drop(login);
+    world.put((project, output, signal, listener));
+}
+
+#[cucumber::then("the report records cancellation and no replay requests follow")]
+fn check_cancel_login(world: &mut crate::World) {
+    let (_project, output, signal, listener) = world.take::<(Project, Output, i32, TcpListener)>();
     assert_eq!(signal, 0);
     let (path, summary) = read_report(output, 2);
     assert!(
@@ -348,8 +382,8 @@ fn cancelling_an_inflight_login_reports_cancellation_without_replay(world: &mut 
     unreachable_before_replay(listener);
 }
 
-#[cucumber::then("login redirects and invalid tokens block without bearer traffic")]
-fn login_redirects_and_invalid_tokens_block_without_bearer_traffic(world: &mut crate::World) {
+#[cucumber::when(expr = "login returns HTTP {int} with an invalid token and a redirect location")]
+fn bad_token(world: &mut crate::World, code: u16) {
     let app = world.take::<TcpListener>();
     let login = loopback();
     let project = Project::new(&app);
@@ -362,47 +396,60 @@ fn login_redirects_and_invalid_tokens_block_without_bearer_traffic(world: &mut c
         }),
     );
     let login_origin = format!("http://{}", login.local_addr().unwrap());
-    for (code, diagnostic) in [
-        (307, "unexpected HTTP status"),
-        (200, "token missing or invalid"),
-    ] {
-        let login = login.try_clone().unwrap();
-        let location = format!("Location: {}trap\r\n", project.url);
-        let server = thread::spawn(move || {
-            let stream = accept_request(&login, "POST /token");
-            send_response(
-                stream,
-                code,
-                &location,
-                r#"{"access_token":"invalid secret value"}"#,
-            );
-        });
-        let (path, trace) = read_report(
-            project.cli(&[
-                "execute",
-                "--id",
-                "widget-check",
-                "--origin",
-                &project.url,
-                "--auth-origin",
-                &login_origin,
-                "--verbose",
-            ]),
-            2,
+    let peer = login.try_clone().unwrap();
+    let location = format!("Location: {}trap\r\n", project.url);
+    let server = thread::spawn(move || {
+        let stream = accept_request(&peer, "POST /token");
+        send_response(
+            stream,
+            code,
+            &location,
+            r#"{"access_token":"invalid secret value"}"#,
         );
-        server.join().unwrap();
-        let snapshot = fs::read_to_string(path).unwrap();
-        assert!(trace.contains(diagnostic) && snapshot.contains(diagnostic));
-        assert!(
-            !trace.contains("invalid secret value") && !snapshot.contains("invalid secret value")
-        );
-    }
+    });
+    let (path, trace) = read_report(
+        project.cli(&[
+            "execute",
+            "--id",
+            "widget-check",
+            "--origin",
+            &project.url,
+            "--auth-origin",
+            &login_origin,
+            "--verbose",
+        ]),
+        2,
+    );
+    server.join().unwrap();
+    world.put(AuthReplay {
+        app,
+        login,
+        trace,
+        snapshot: fs::read_to_string(path).unwrap(),
+    });
+}
+
+#[cucumber::then(expr = "the {word} diagnostic excludes the token and no bearer request follows")]
+fn check_bad_token(world: &mut crate::World, failure: String) {
+    let AuthReplay {
+        app,
+        login,
+        trace,
+        snapshot,
+    } = world.take::<AuthReplay>();
+    let diagnostic = match failure.as_str() {
+        "status" => "unexpected HTTP status",
+        "token" => "token missing or invalid",
+        _ => panic!("unknown failure"),
+    };
+    assert!(trace.contains(diagnostic) && snapshot.contains(diagnostic));
+    assert!(!trace.contains("invalid secret value") && !snapshot.contains("invalid secret value"));
     unreachable_before_replay(app);
     unreachable_before_replay(login);
 }
 
-#[cucumber::then("bearer preflight checks both origins before sending login credentials")]
-fn bearer_preflight_checks_both_origins_before_sending_login_credentials(world: &mut crate::World) {
+#[cucumber::when(expr = "I use localhost for the {word} origin")]
+fn preflight(world: &mut crate::World, origin: String) {
     let app = world.take::<TcpListener>();
     let oauth = loopback();
     let project = Project::new(&app);
@@ -415,31 +462,37 @@ fn bearer_preflight_checks_both_origins_before_sending_login_credentials(world: 
     save_suite(&project, &suite);
     let login = format!("http://{}", oauth.local_addr().unwrap());
     // HTTP bearer traffic requires a literal loopback address, not a DNS name.
-    for (app_origin, login_origin) in [
-        (project.url.replace("127.0.0.1", "localhost"), login.clone()),
-        (project.url.clone(), login.replace("127.0.0.1", "localhost")),
-    ] {
-        let (_, trace) = read_report(
-            project.cli(&[
-                "execute",
-                "--id",
-                "work",
-                "--origin",
-                &app_origin,
-                "--auth-origin",
-                &login_origin,
-                "--verbose",
-            ]),
-            2,
-        );
-        assert!(trace.contains("authentication request destination not allowed"));
-    }
+    let (app_origin, login_origin) = match origin.as_str() {
+        "app" => (project.url.replace("127.0.0.1", "localhost"), login),
+        "login" => (project.url.clone(), login.replace("127.0.0.1", "localhost")),
+        _ => panic!("unknown origin"),
+    };
+    let (_, trace) = read_report(
+        project.cli(&[
+            "execute",
+            "--id",
+            "work",
+            "--origin",
+            &app_origin,
+            "--auth-origin",
+            &login_origin,
+            "--verbose",
+        ]),
+        2,
+    );
+    world.put((oauth, app, trace));
+}
+
+#[cucumber::then("preflight rejects the destination before login or replay")]
+fn check_preflight(world: &mut crate::World) {
+    let (oauth, app, trace) = world.take::<(TcpListener, TcpListener, String)>();
+    assert!(trace.contains("authentication request destination not allowed"));
     unreachable_before_replay(oauth);
     unreachable_before_replay(app);
 }
 
-#[cucumber::then("an authority in a request path blocks before login or replay")]
-fn an_authority_in_a_request_path_blocks_before_login_or_replay(world: &mut crate::World) {
+#[cucumber::when("I execute an authenticated request with an authority in its path")]
+fn authority(world: &mut crate::World) {
     let app = world.take::<TcpListener>();
     let login = loopback();
     let project = Project::new(&app);
@@ -462,6 +515,12 @@ fn an_authority_in_a_request_path_blocks_before_login_or_replay(world: &mut crat
         ]),
         2,
     );
+    world.put((app, login, trace));
+}
+
+#[cucumber::then("manifest validation prevents both login and replay")]
+fn check_authority(world: &mut crate::World) {
+    let (app, login, trace) = world.take::<(TcpListener, TcpListener, String)>();
     assert!(trace.contains("invalid or unsupported suite manifest"));
     unreachable_before_replay(login);
     unreachable_before_replay(app);
