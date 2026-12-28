@@ -34,6 +34,8 @@ Feature: HTTP credentials
     Examples:
       | code | failure |
       | 307  | status  |
+      | 201  | status  |
+      | 401  | status  |
       | 200  | token   |
 
   Scenario Outline: Bearer preflight checks the <origin> origin
