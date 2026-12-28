@@ -20,15 +20,15 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().into()
 }
 
-#[test]
-fn provenance_distinguishes_clean_dirty_and_detached_checkouts() {
+#[cucumber::then("provenance distinguishes clean dirty and detached checkouts")]
+fn provenance_distinguishes_clean_dirty_and_detached_checkouts(world: &mut crate::World) {
     if let Some(root) = std::env::var_os("MATATO_REPORT_TEST_ROOT") {
         let revision = report::revision(Path::new(&root)).unwrap();
         assert!(revision.clean);
         assert_eq!(revision.branch.as_deref(), Some("main"));
         return;
     }
-    let root = tempfile::tempdir().unwrap();
+    let root = world.take::<tempfile::TempDir>();
     let root = root.path();
     assert!(report::revision(root).is_err());
     git(root, &["init", "-b", "main"]);
@@ -41,10 +41,7 @@ fn provenance_distinguishes_clean_dirty_and_detached_checkouts() {
     assert_eq!(clean.branch.as_deref(), Some("main"));
     assert!(clean.clean);
     let probe = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "provenance_distinguishes_clean_dirty_and_detached_checkouts",
-        ])
+        .args(["--name", "Provenance distinguishes"])
         .env("MATATO_REPORT_TEST_ROOT", root)
         .env("GIT_DIR", root.join("wrong-git-dir"))
         .env("GIT_WORK_TREE", root.join("wrong-worktree"))
@@ -184,9 +181,9 @@ mod execute_reports {
         row
     }
 
-    #[test]
-    fn fresh_human_reports_keep_verdicts_and_safe_diagnostics() {
-        let root = tempfile::tempdir().unwrap();
+    #[cucumber::then("fresh human reports keep verdicts and safe diagnostics")]
+    fn fresh_human_reports_keep_verdicts_and_safe_diagnostics(world: &mut crate::World) {
+        let root = world.take::<tempfile::TempDir>();
         for (verdict, label) in [
             (Status::Pass, "pass"),
             (Status::Fail, "fail"),
@@ -244,9 +241,9 @@ mod execute_reports {
         );
     }
 
-    #[test]
-    fn attachments_are_local_completed_run_and_step_evidence_only() {
-        let root = tempfile::tempdir().unwrap();
+    #[cucumber::then("attachments are local completed run and step evidence only")]
+    fn attachments_are_local_completed_run_and_step_evidence_only(world: &mut crate::World) {
+        let root = world.take::<tempfile::TempDir>();
         let id = new_run_id().unwrap();
         let mut evidence = Evidence::open(root.path(), &id).unwrap();
         let mut shot = |id, png: &[u8]| {
@@ -309,9 +306,9 @@ mod execute_reports {
         assert!(!markdown.contains("](screenshot-"));
     }
 
-    #[test]
-    fn screenshot_storage_stops_before_the_first_omitted_step() {
-        let root = tempfile::tempdir().unwrap();
+    #[cucumber::then("screenshot storage stops before the first omitted step")]
+    fn screenshot_storage_stops_before_the_first_omitted_step(world: &mut crate::World) {
+        let root = world.take::<tempfile::TempDir>();
         let id = new_run_id().unwrap();
         let mut evidence = Evidence::open(root.path(), &id).unwrap();
         let name = "a_".repeat(2047) + "a";
@@ -356,9 +353,9 @@ mod execute_reports {
         assert!(markdown.contains("1 step records omitted at capture"));
     }
 
-    #[test]
-    fn capture_budget_preserves_verdict_and_first_failure() {
-        let root = tempfile::tempdir().unwrap();
+    #[cucumber::then("capture budget preserves verdict and first failure")]
+    fn capture_budget_preserves_verdict_and_first_failure(world: &mut crate::World) {
+        let root = world.take::<tempfile::TempDir>();
         let id = new_run_id().unwrap();
         let mut evidence = Evidence::open(root.path(), &id).unwrap();
         let name = "a_".repeat(2047) + "a";
@@ -387,9 +384,11 @@ mod execute_reports {
         assert!(markdown.contains(&format!("Run {id}: fail")));
     }
 
-    #[test]
-    fn refuses_redirected_or_reused_run_storage_without_claiming_a_fresh_path() {
-        let outside = tempfile::tempdir().unwrap();
+    #[cucumber::then("refuses redirected or reused run storage without claiming a fresh path")]
+    fn refuses_redirected_or_reused_run_storage_without_claiming_a_fresh_path(
+        world: &mut crate::World,
+    ) {
+        let outside = world.take::<tempfile::TempDir>();
         let marker = outside.path().join("report.md");
         fs::write(&marker, b"historical").unwrap();
         for parent in [

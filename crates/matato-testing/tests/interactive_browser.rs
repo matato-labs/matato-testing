@@ -74,6 +74,11 @@ mod native {
         }
     }
 
+    #[cucumber::given("a disposable browser project with a managed fixture")]
+    fn browser_project(world: &mut crate::World) {
+        world.put(Project::new());
+    }
+
     struct Project {
         dir: tempfile::TempDir,
         origin: String,
@@ -179,10 +184,9 @@ mod native {
         }
     }
 
-    #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
-    fn replays_runtime_origin_without_managing_the_app() {
-        let project = Project::new();
+    #[cucumber::then("replays runtime origin without managing the app")]
+    fn replays_runtime_origin_without_managing_the_app(world: &mut crate::World) {
+        let project = world.take::<Project>();
         let other = TcpListener::bind("127.0.0.1:0").unwrap();
         other.set_nonblocking(true).unwrap();
         let mut app = project.existing_app(&other);
@@ -261,10 +265,9 @@ mod native {
         );
     }
 
-    #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
-    fn replays_crud_twice_with_clean_ownership() {
-        let project = Project::new();
+    #[cucumber::then("replays CRUD twice with clean ownership")]
+    fn replays_crud_twice_with_clean_ownership(world: &mut crate::World) {
+        let project = world.take::<Project>();
         project.policy("stop");
         let suite = manifest();
         save(project.dir.path(), &suite);
@@ -302,10 +305,9 @@ mod native {
         project.audit(&[crud, crud]);
     }
 
-    #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
-    fn distinguishes_assertion_mismatch_from_denied_write() {
-        let project = Project::new();
+    #[cucumber::then("distinguishes assertion mismatch from denied write")]
+    fn distinguishes_assertion_mismatch_from_denied_write(world: &mut crate::World) {
+        let project = world.take::<Project>();
         project.policy("stop");
         let mut suite = manifest();
         let create_only: &[&str] = &["START", "POST", "STOP"];
@@ -358,10 +360,9 @@ mod native {
         );
     }
 
-    #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
-    fn replays_scoped_spa_reads_with_notifications_offline() {
-        let project = Project::new();
+    #[cucumber::then("replays scoped SPA reads with notifications offline")]
+    fn replays_scoped_spa_reads_with_notifications_offline(world: &mut crate::World) {
+        let project = world.take::<Project>();
         project.policy("stop");
         let root = project.dir.path();
         let policy_path = root.join("policy.json");
@@ -415,10 +416,9 @@ mod native {
         ]);
     }
 
-    #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
-    fn value_assertions_wait_for_unique_input_and_fail_on_placeholders() {
-        let project = Project::new();
+    #[cucumber::then("value assertions wait for unique input and fail on placeholders")]
+    fn value_assertions_wait_for_unique_input_and_fail_on_placeholders(world: &mut crate::World) {
+        let project = world.take::<Project>();
         project.policy("stop");
         let mut suite = manifest();
         suite["scenarios"][0]["steps"] = json!([
@@ -449,10 +449,9 @@ mod native {
         project.audit(&[no_writes; 3]);
     }
 
-    #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
-    fn replays_exact_directory_paths_through_the_gateway() {
-        let project = Project::new();
+    #[cucumber::then("replays exact directory paths through the gateway")]
+    fn replays_exact_directory_paths_through_the_gateway(world: &mut crate::World) {
+        let project = world.take::<Project>();
         project.policy("stop");
         let mut suite = manifest();
         suite["scenarios"][0]["steps"] = directory_steps();
@@ -461,10 +460,9 @@ mod native {
         project.audit(&[&["START", "STOP"]]);
     }
 
-    #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
-    fn missing_fixture_page_blocks_instead_of_passing_url_assertion() {
-        let project = Project::new();
+    #[cucumber::then("missing fixture page blocks instead of passing url assertion")]
+    fn missing_fixture_page_blocks_instead_of_passing_url_assertion(world: &mut crate::World) {
+        let project = world.take::<Project>();
         project.policy("stop");
         let mut suite = manifest();
         suite["scenarios"][0]["steps"] = json!([
@@ -478,10 +476,9 @@ mod native {
         project.audit(&[&["START", "STOP"]]);
     }
 
-    #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
-    fn termination_cleans_up_after_an_in_flight_scenario() {
-        let project = Project::new();
+    #[cucumber::then("termination cleans up after an in flight scenario")]
+    fn termination_cleans_up_after_an_in_flight_scenario(world: &mut crate::World) {
+        let project = world.take::<Project>();
         project.policy("stop");
         let mut suite = manifest();
         let steps = suite["scenarios"][0]["steps"].as_array_mut().unwrap();
@@ -507,10 +504,9 @@ mod native {
         );
     }
 
-    #[test]
-    #[ignore = "requires provisioned Linux browser files"]
-    fn termination_during_fixture_proof_overrides_the_response() {
-        let project = Project::new();
+    #[cucumber::then("termination during fixture proof overrides the response")]
+    fn termination_during_fixture_proof_overrides_the_response(world: &mut crate::World) {
+        let project = world.take::<Project>();
         project.policy("stop");
         let root = project.dir.path();
         save(root, &manifest());
@@ -563,10 +559,9 @@ mod native {
         child
     }
 
-    #[test]
-    #[ignore = "requires provisioned sandboxed Playwright/Chromium and Linux user namespaces"]
-    fn unsafe_teardown_prevents_later_scenarios_and_replay() {
-        let project = Project::new();
+    #[cucumber::then("unsafe teardown prevents later scenarios and replay")]
+    fn unsafe_teardown_prevents_later_scenarios_and_replay(world: &mut crate::World) {
+        let project = world.take::<Project>();
         project.policy("unsafe-stop");
         let mut suite = manifest();
         let mut other = suite["scenarios"][0].clone();

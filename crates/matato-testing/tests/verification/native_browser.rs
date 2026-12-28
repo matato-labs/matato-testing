@@ -31,10 +31,13 @@ fn fixture(listener: TcpListener, replies: Vec<(&'static str, &'static str)>) ->
     })
 }
 
-#[test]
-#[ignore = "requires explicitly provisioned Playwright 1.65.1 and sandboxed Chromium 159.0.8154.6"]
-fn browser_staged_and_saved_replay_use_operator_scope_and_application_state_evidence() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then(
+    "browser staged and saved replay use operator scope and application state evidence"
+)]
+fn browser_staged_and_saved_replay_use_operator_scope_and_application_state_evidence(
+    world: &mut crate::World,
+) {
+    let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let draft = draft(&project);
     let mut changed = draft.clone();

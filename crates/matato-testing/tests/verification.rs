@@ -209,9 +209,9 @@ fn unreachable_before_replay(listener: TcpListener) {
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 
-#[test]
-fn publishes_exact_full_pass_and_replays_without_policy() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then("publishes exact full pass and replays without policy")]
+fn publishes_exact_full_pass_and_replays_without_policy(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let draft = project.draft();
     let id = project.stage(&draft);
@@ -298,9 +298,9 @@ fn publishes_exact_full_pass_and_replays_without_policy() {
     assert!(report.contains("verification evidence required"));
 }
 
-#[test]
-fn versioned_and_untyped_manifests_do_not_reach_replay_or_stage() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then("versioned and untyped manifests do not reach replay or stage")]
+fn versioned_and_untyped_manifests_do_not_reach_replay_or_stage(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     listener.set_nonblocking(true).unwrap();
     let project = Project::new(&listener);
     let path = project.path(&format!("{SUITE}/suite.json"));
@@ -382,9 +382,9 @@ fn save_scenario(project: &Project, suite: &Value) -> PathBuf {
     manifest
 }
 
-#[test]
-fn blocks_out_of_scope_or_unowned_writes_before_any_fixture_io() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then("blocks out of scope or unowned writes before any fixture io")]
+fn blocks_out_of_scope_or_unowned_writes_before_any_fixture_io(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let draft = project.draft();
     let original = project.stage(&draft);
@@ -438,9 +438,9 @@ fn blocks_out_of_scope_or_unowned_writes_before_any_fixture_io() {
     assert!(!project.path(SUITE).exists());
 }
 
-#[test]
-fn failed_assertion_keeps_feedback_and_allows_only_one_bounded_revision() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then("failed assertion keeps feedback and allows only one bounded revision")]
+fn failed_assertion_keeps_feedback_and_allows_only_one_bounded_revision(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let draft = project.draft();
     let id = project.stage(&draft);
@@ -471,9 +471,9 @@ fn failed_assertion_keeps_feedback_and_allows_only_one_bounded_revision() {
     server.join().unwrap();
 }
 
-#[test]
-fn failed_cleanup_keeps_diagnostics_and_never_publishes() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then("failed cleanup keeps diagnostics and never publishes")]
+fn failed_cleanup_keeps_diagnostics_and_never_publishes(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let draft = project.draft();
     let id = project.stage(&draft);
@@ -492,9 +492,9 @@ fn failed_cleanup_keeps_diagnostics_and_never_publishes() {
     );
 }
 
-#[test]
-fn stale_references_and_candidate_mutation_cannot_publish() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then("stale references and candidate mutation cannot publish")]
+fn stale_references_and_candidate_mutation_cannot_publish(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let input = project.path("fixture-note.txt");
     fs::write(&input, "initial state").unwrap();
@@ -519,9 +519,9 @@ fn stale_references_and_candidate_mutation_cannot_publish() {
     server.join().unwrap();
 }
 
-#[test]
-fn replaced_policy_during_replay_is_stale_even_with_identical_bytes() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then("replaced policy during replay is stale even with identical bytes")]
+fn replaced_policy_during_replay_is_stale_even_with_identical_bytes(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let id = project.stage(&project.draft());
     let original = project.path("fixture.json");

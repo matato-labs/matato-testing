@@ -91,9 +91,11 @@ fn read_fixture_request(socket: &mut std::net::TcpStream, expected: &str) {
     reader.read_exact(&mut vec![0; length]).unwrap();
 }
 
-#[test]
-fn direct_http_library_replays_the_selected_bearer_scenario_with_a_json_capture() {
-    let (mut target, server) = http_fixture(&[
+#[cucumber::given("a bearer endpoint with a captured checkout identifier")]
+fn prepare_direct_http_library_replays_the_selected_bearer_scenario_with_a_json_capture(
+    world: &mut crate::World,
+) {
+    let (target, server) = http_fixture(&[
         (
             "POST /login HTTP/1.1",
             "200 OK",
@@ -108,6 +110,14 @@ fn direct_http_library_replays_the_selected_bearer_scenario_with_a_json_capture(
         ("POST /checkout HTTP/1.1", "201 Created", ""),
         ("DELETE /cart HTTP/1.1", "204 No Content", ""),
     ]);
+    world.put((target, server));
+}
+#[cucumber::then("direct HTTP library replays the selected bearer scenario with a JSON capture")]
+fn direct_http_library_replays_the_selected_bearer_scenario_with_a_json_capture(
+    world: &mut crate::World,
+) {
+    let (mut target, server) = world.take::<(url::Url, thread::JoinHandle<()>)>();
+
     let mut manifest = json!({
         "kind":"http", "id":"checkout",
         "authentication":[
@@ -160,13 +170,21 @@ fn direct_http_library_replays_the_selected_bearer_scenario_with_a_json_capture(
     }
 }
 
-#[test]
-fn http_missing_created_id_blocks_cleanup_without_guessing_a_target() {
+#[cucumber::given("a creation response missing its identifier")]
+fn prepare_http_missing_created_id_blocks_cleanup_without_guessing_a_target(
+    world: &mut crate::World,
+) {
     let (target, server) = http_fixture(&[(
         "POST /fixture-base/cart HTTP/1.1",
         "201 Created",
         r#"{"other":"fixture-private-id"}"#,
     )]);
+    world.put((target, server));
+}
+#[cucumber::then("HTTP missing created id blocks cleanup without guessing a target")]
+fn http_missing_created_id_blocks_cleanup_without_guessing_a_target(world: &mut crate::World) {
+    let (target, server) = world.take::<(url::Url, thread::JoinHandle<()>)>();
+
     let suite: HttpSuite = serde_json::from_value(json!({"id":"checkout", "scenarios":[
         {"id":"unaddressable", "steps":[
             {"id":"create", "method":"POST", "path":"/cart", "status":201, "capture":{"name":"cart", "pointer":"/id"}}
@@ -185,8 +203,10 @@ fn http_missing_created_id_blocks_cleanup_without_guessing_a_target() {
     assert!(!report.contains("fixture-private-id"));
 }
 
-#[test]
-fn http_preserves_the_assertion_when_cleanup_fails_and_does_not_run_siblings() {
+#[cucumber::given("an endpoint failing both assertion and cleanup")]
+fn prepare_http_preserves_the_assertion_when_cleanup_fails_and_does_not_run_siblings(
+    world: &mut crate::World,
+) {
     let (target, server) = http_fixture(&[
         (
             "POST /fixture-base/fixture-private-cart HTTP/1.1",
@@ -204,6 +224,14 @@ fn http_preserves_the_assertion_when_cleanup_fails_and_does_not_run_siblings() {
             "",
         ),
     ]);
+    world.put((target, server));
+}
+#[cucumber::then("HTTP preserves the assertion when cleanup fails and does not run siblings")]
+fn http_preserves_the_assertion_when_cleanup_fails_and_does_not_run_siblings(
+    world: &mut crate::World,
+) {
+    let (target, server) = world.take::<(url::Url, thread::JoinHandle<()>)>();
+
     let suite: HttpSuite = serde_json::from_value(json!({"id":"checkout", "scenarios":[
         {"id":"sibling", "steps":[{"id":"sibling-probe", "method":"GET", "path":"/never", "status":200}]},
         {"id":"rejected", "steps":[

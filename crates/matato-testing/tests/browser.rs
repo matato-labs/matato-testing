@@ -10,9 +10,10 @@ fn parse(value: Value) -> Result<BrowserSuite, Diagnostic> {
     BrowserSuite::parse(&serde_json::to_vec(&value).unwrap(), "shop")
 }
 
-#[test]
-fn browser_manifest_matches_only_the_reviewed_origin_and_fixture() {
-    let suite = parse(manifest("http://127.0.0.1:19435", json!([
+#[cucumber::then("browser manifest matches only the reviewed origin and fixture")]
+fn browser_manifest_matches_only_the_reviewed_origin_and_fixture(world: &mut crate::World) {
+    let origin = world.take::<String>();
+    let suite = parse(manifest(&origin, json!([
         {"id":"home","action":"navigate","path":"/"},
         {"id":"heading","action":"assert_visible","selector":{"role":"heading","name":"Order"},"timeout_ms":300000},
         {"id":"visible","action":"assert_visible","selector":{"test_id":"confirmation"}},
@@ -45,8 +46,9 @@ fn browser_manifest_matches_only_the_reviewed_origin_and_fixture() {
     );
 }
 
-#[test]
-fn browser_manifest_rejects_untyped_or_ambiguous_steps() {
+#[cucumber::then("browser manifest rejects untyped or ambiguous steps")]
+fn browser_manifest_rejects_untyped_or_ambiguous_steps(world: &mut crate::World) {
+    let origin = world.take::<String>();
     for steps in [
         json!([{"id":"x","action":"navigate","path":"//127.0.0.1:7"}]),
         json!([{"id":"x","action":"navigate","path":"/\\127.0.0.1:7"}]),
@@ -59,7 +61,7 @@ fn browser_manifest_rejects_untyped_or_ambiguous_steps() {
         json!([{"id":"x","action":"assert_url","path":"/"},{"id":"x","action":"assert_url","path":"/"}]),
     ] {
         assert_eq!(
-            parse(manifest("http://127.0.0.1:19435", steps.clone())).unwrap_err(),
+            parse(manifest(&origin, steps.clone())).unwrap_err(),
             Diagnostic::InvalidManifest,
             "{steps}"
         );
@@ -67,15 +69,15 @@ fn browser_manifest_rejects_untyped_or_ambiguous_steps() {
 }
 
 #[cfg(all(feature = "browser", target_os = "linux"))]
-#[test]
-fn missing_local_provision_blocks_without_a_fixture_probe() {
+#[cucumber::then("missing local provision blocks without a fixture probe")]
+fn missing_local_provision_blocks_without_a_fixture_probe(world: &mut crate::World) {
     use matato_testing::{
         browser_replay::run,
         evidence::{Evidence, StepStatus},
     };
     use std::{io::ErrorKind, net::TcpListener};
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = world.take::<TcpListener>();
     listener.set_nonblocking(true).unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let suite = parse(manifest(
@@ -92,4 +94,9 @@ fn missing_local_provision_blocks_without_a_fixture_probe() {
     assert_eq!(result.scenarios[0].status, StepStatus::Blocked);
     assert_eq!(result.diagnostic, Some(Diagnostic::PlatformUnavailable));
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
+
+#[cucumber::given("a shop manifest on the reviewed origin")]
+fn reviewed_origin(world: &mut crate::World) {
+    world.put(String::from("http://127.0.0.1:19435"));
 }

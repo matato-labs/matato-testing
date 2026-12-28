@@ -1,8 +1,10 @@
 use super::*;
 
-#[test]
-fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_event() {
-    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then("a single config subscribes publishes and consumes the matching WebSocket event")]
+fn a_single_config_subscribes_publishes_and_consumes_the_matching_websocket_event(
+    world: &mut crate::World,
+) {
+    let http = world.take::<TcpListener>();
     let other = TcpListener::bind("127.0.0.1:0").unwrap();
     http.set_nonblocking(true).unwrap();
     other.set_nonblocking(true).unwrap();
@@ -155,9 +157,9 @@ fn json_exchange(
     .unwrap();
 }
 
-#[test]
-fn websocket_wait_fails_at_the_deadline_and_drops_the_connection() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then("WebSocket wait fails at the deadline and drops the connection")]
+fn websocket_wait_fails_at_the_deadline_and_drops_the_connection(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     listener.set_nonblocking(true).unwrap();
     let project = Project::new(&listener);
     let suite = json!({"kind":"http","id":"widget-check",

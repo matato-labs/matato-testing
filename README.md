@@ -100,11 +100,10 @@ cargo test --workspace --locked --offline
 cargo test --workspace --no-default-features --locked --offline
 ```
 
-Expect no formatting differences, warnings, or failed tests. The second test configuration omits the browser adapter. Ordinary test runs skip ignored native browser cases. On a disposable Linux worker with the [browser prerequisites](docs/browser-replay.md), run:
+Expect no formatting differences, warnings, or failed tests. The second test configuration omits the browser adapter. Ordinary test runs skip live browser and DevPod scenarios. On a disposable Linux worker with the [browser prerequisites](docs/browser-replay.md), run:
 
 ```sh
-cargo test --locked --offline --test interactive_browser -- --include-ignored
-cargo test --locked --offline --test verification browser_staged_and_saved_replay_use_operator_scope_and_application_state_evidence -- --ignored
+MATATO_TEST_LIVE=browser cargo test --locked --offline --test bdd -- --tags @live_browser
 ```
 
 CI also checks Matis findings against [matis.json](matis.json). See the workflow for the pinned release and checksum.
@@ -113,7 +112,7 @@ CI also checks Matis findings against [matis.json](matis.json). See the workflow
 
 Start at [CLI parsing](crates/matato-testing/src/cli_args.rs) and [catalog selection](crates/matato-testing/src/contract/catalog.rs). Keep [offline descriptions](crates/matato-testing/src/describe.rs) independent of target access. Follow [execution](crates/matato-testing/src/execution.rs) into [HTTP replay](crates/matato-testing/src/http_replay.rs) or [browser replay](crates/matato-testing/src/browser_replay.rs). Check [snapshot storage](crates/matato-testing/src/evidence/latest.rs) and [map rendering](crates/matato-testing/src/report/map.rs) separately.
 
-Add a regression case in the [integration tests](crates/matato-testing/tests/). For a selection change, run `cargo test --locked --offline --test cli`. Test invalid input as well as successful replay. Use synthetic fixtures only. Update the [skill references](skills/matato-testing/references/) when a public contract changes.
+Add a regression case in the [integration tests](crates/matato-testing/tests/). For a selection change, run `cargo test --locked --offline --test bdd -- --tags @cli`. Test invalid input as well as successful replay. Use synthetic fixtures only. Update the [skill references](skills/matato-testing/references/) when a public contract changes.
 
 ### Library verification
 

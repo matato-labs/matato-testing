@@ -60,8 +60,8 @@ fn assert_carts_removed(url: &str) {
     }
 }
 
-#[test]
-fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
+#[cucumber::then("CLI replays the HTTP pilot and cleans up after an assertion failure")]
+fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure(world: &mut crate::World) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/pilot");
     let target = tempfile::tempdir().unwrap();
     success(
@@ -71,7 +71,7 @@ fn cli_replays_the_http_pilot_and_cleans_up_after_an_assertion_failure() {
             .arg(target.path()),
     );
 
-    let project = tempfile::tempdir().unwrap();
+    let project = world.take::<tempfile::TempDir>();
     let manifest = project.path().join(SUITE);
     fs::create_dir_all(manifest.parent().unwrap()).unwrap();
     fs::copy(source.join(SUITE), manifest).unwrap();
@@ -231,9 +231,11 @@ fn catalog_cli(project: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-#[test]
-fn bare_commands_and_invalid_selectors_leave_the_previous_report_untouched() {
-    let project = tempfile::tempdir().unwrap();
+#[cucumber::then("bare commands and invalid selectors leave the previous report untouched")]
+fn bare_commands_and_invalid_selectors_leave_the_previous_report_untouched(
+    world: &mut crate::World,
+) {
+    let project = world.take::<tempfile::TempDir>();
     let catalog = project.path().join(".matato-testing");
     let results = catalog.join("results");
     fs::create_dir_all(&results).unwrap();
@@ -260,9 +262,11 @@ fn bare_commands_and_invalid_selectors_leave_the_previous_report_untouched() {
     assert_eq!(fs::read(report).unwrap(), b"previous report");
 }
 
-#[test]
-fn inventory_lists_saved_scenarios_and_only_named_suites_without_bindings() {
-    let project = tempfile::tempdir().unwrap();
+#[cucumber::then("inventory lists saved scenarios and only named suites without bindings")]
+fn inventory_lists_saved_scenarios_and_only_named_suites_without_bindings(
+    world: &mut crate::World,
+) {
+    let project = world.take::<tempfile::TempDir>();
     let root = project.path();
     save_http_entry(root, "scenarios", "health", &[("health", "/health")]);
     let suite = root.join(".matato-testing/suites/web/suite.json");
@@ -306,9 +310,9 @@ fn inventory_lists_saved_scenarios_and_only_named_suites_without_bindings() {
     assert_eq!(fs::read(report).unwrap(), b"previous report");
 }
 
-#[test]
-fn a_directory_id_wins_over_a_matching_scenario() {
-    let project = tempfile::tempdir().unwrap();
+#[cucumber::then("a directory id wins over a matching scenario")]
+fn a_directory_id_wins_over_a_matching_scenario(world: &mut crate::World) {
+    let project = world.take::<tempfile::TempDir>();
     let root = project.path();
     save_http_entry(root, "suites", "checkout", &[("health", "/checkout")]);
     save_http_entry(root, "suites", "health", &[("ping", "/health")]);
@@ -317,9 +321,9 @@ fn a_directory_id_wins_over_a_matching_scenario() {
     assert_eq!(output.stdout, b"ping\n");
 }
 
-#[test]
-fn duplicate_scenario_ids_remain_visible_but_cannot_select_a_scenario() {
-    let project = tempfile::tempdir().unwrap();
+#[cucumber::then("duplicate scenario ids remain visible but cannot select a scenario")]
+fn duplicate_scenario_ids_remain_visible_but_cannot_select_a_scenario(world: &mut crate::World) {
+    let project = world.take::<tempfile::TempDir>();
     let root = project.path();
     save_http_entry(root, "suites", "a", &[("ping", "/a")]);
     save_http_entry(root, "suites", "b", &[("ping", "/b")]);
@@ -368,7 +372,20 @@ fn respond(mut stream: TcpStream, status: &str) {
     .unwrap();
 }
 
-fn replay_saved_suite(case: &str, status: &'static str, code: i32) {
+#[cucumber::given(expr = "a saved health check with {word} Git state")]
+fn git_state(world: &mut crate::World, case: String) {
+    world.put(case);
+}
+
+#[cucumber::when(expr = "the health endpoint returns {int}")]
+fn replay_saved_suite(world: &mut crate::World, response: u16) {
+    let case = world.take::<String>();
+    let case = case.as_str();
+    let status = match response {
+        200 => "200 OK",
+        500 => "500 Internal Server Error",
+        _ => panic!("unsupported response"),
+    };
     let directory = tempfile::tempdir().unwrap();
     let project = if case == "nested" {
         directory.path().join("nested")
@@ -434,6 +451,20 @@ fn replay_saved_suite(case: &str, status: &'static str, code: i32) {
     });
     let output = cli(&["execute", "--id", "health-check", "--origin", &origin]);
     server.join().unwrap();
+    world.put((output, results, revision, directory));
+    world.put(case.to_owned());
+}
+
+#[cucumber::then(expr = "the CLI exits with {int} and records the available revisions")]
+fn saved_result(world: &mut crate::World, code: i32) {
+    let case = world.take::<String>();
+    let case = case.as_str();
+    let (output, results, revision, directory) = world.take::<(
+        Output,
+        std::path::PathBuf,
+        Option<String>,
+        tempfile::TempDir,
+    )>();
     assert_eq!(output.status.code(), Some(code), "{case}: {output:?}");
     let report = latest_report(std::str::from_utf8(&output.stdout).unwrap(), &results);
     let verdict = if code == 0 { "pass" } else { "fail" };
@@ -460,51 +491,11 @@ fn replay_saved_suite(case: &str, status: &'static str, code: i32) {
     }
 }
 
-#[test]
-fn saved_suites_work_in_plain_folders() {
-    replay_saved_suite("plain", "200 OK", 0);
-}
-
-#[test]
-fn saved_suites_work_in_unborn_repositories() {
-    replay_saved_suite("unborn", "200 OK", 0);
-}
-
-#[test]
-fn saved_suites_work_in_nested_projects() {
-    replay_saved_suite("nested", "200 OK", 0);
-}
-
-#[test]
-fn saved_suites_work_without_git_installed() {
-    replay_saved_suite("missing", "200 OK", 0);
-}
-
-#[test]
-fn saved_suites_work_when_git_fails() {
-    replay_saved_suite("broken", "200 OK", 0);
-}
-
-#[test]
-fn saved_suites_keep_assertion_failures_without_git() {
-    replay_saved_suite("plain", "500 Internal Server Error", 1);
-}
-
-#[test]
-fn saved_suites_keep_git_provenance_when_available() {
-    replay_saved_suite("committed", "200 OK", 0);
-}
-
-#[test]
-fn saved_suites_keep_results_when_git_disappears_during_replay() {
-    replay_saved_suite("disappears", "200 OK", 0);
-    replay_saved_suite("disappears", "500 Internal Server Error", 1);
-}
-
-#[test]
-fn latest_snapshot_keeps_writes_inside_the_project() {
+#[cucumber::then("latest snapshot keeps writes inside the project")]
+fn latest_snapshot_keeps_writes_inside_the_project(world: &mut crate::World) {
+    let parent = world.take::<tempfile::TempDir>();
     for linked_directory in [true, false] {
-        let project = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir_in(parent.path()).unwrap();
         let outside = tempfile::tempdir().unwrap();
         let marker = outside.path().join("marker");
         fs::write(&marker, b"untouched").unwrap();
@@ -553,9 +544,9 @@ fn latest_snapshot_keeps_writes_inside_the_project() {
     }
 }
 
-#[test]
-fn execute_all_blocks_a_suite_whose_manifest_changes_during_replay() {
-    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then("execute all blocks a suite whose manifest changes during replay")]
+fn execute_all_blocks_a_suite_whose_manifest_changes_during_replay(world: &mut crate::World) {
+    let http = world.take::<TcpListener>();
     let origin = format!("http://{}", http.local_addr().unwrap());
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
@@ -588,9 +579,9 @@ fn execute_all_blocks_a_suite_whose_manifest_changes_during_replay() {
     );
 }
 
-#[test]
-fn execute_all_reports_live_progress_in_catalog_and_declaration_order() {
-    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then("execute all reports live progress in catalog and declaration order")]
+fn execute_all_reports_live_progress_in_catalog_and_declaration_order(world: &mut crate::World) {
+    let http = world.take::<TcpListener>();
     let origin = format!("http://{}", http.local_addr().unwrap());
     let project = tempfile::tempdir().unwrap();
     save_http_entry(

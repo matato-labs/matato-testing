@@ -1,8 +1,10 @@
 use super::*;
 
-#[test]
-fn describes_interactive_suites_without_target_and_rejects_unsupported_steps() {
-    let root = tempfile::tempdir().unwrap();
+#[cucumber::then("describes interactive suites without target and rejects unsupported steps")]
+fn describes_interactive_suites_without_target_and_rejects_unsupported_steps(
+    world: &mut crate::World,
+) {
+    let root = world.take::<tempfile::TempDir>();
     let root = root.path();
     let mut suite = manifest();
     save(root, &suite);
@@ -55,9 +57,9 @@ fn describes_interactive_suites_without_target_and_rejects_unsupported_steps() {
     assert!(execute(&["--fixture", FIXTURE], 2).contains("invalid or unsupported suite manifest"));
 }
 
-#[test]
-fn interactive_paths_allow_one_trailing_slash_only_on_valid_paths() {
-    let dir = tempfile::tempdir().unwrap();
+#[cucumber::then("interactive paths allow one trailing slash only on valid paths")]
+fn interactive_paths_allow_one_trailing_slash_only_on_valid_paths(world: &mut crate::World) {
+    let dir = world.take::<tempfile::TempDir>();
     let mut suite = existing_manifest();
     suite["scenarios"][0]["steps"] = directory_steps();
     let describe = |suite: &Value| {
@@ -89,9 +91,9 @@ fn interactive_paths_allow_one_trailing_slash_only_on_valid_paths() {
     }
 }
 
-#[test]
-fn existing_app_requires_an_explicit_selection_and_a_runtime_origin() {
-    let dir = tempfile::tempdir().unwrap();
+#[cucumber::then("existing app requires an explicit selection and a runtime origin")]
+fn existing_app_requires_an_explicit_selection_and_a_runtime_origin(world: &mut crate::World) {
+    let dir = world.take::<tempfile::TempDir>();
     let root = dir.path();
     let describe = || {
         cli(root)

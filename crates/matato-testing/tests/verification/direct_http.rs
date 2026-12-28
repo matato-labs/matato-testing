@@ -1,8 +1,8 @@
 use super::*;
 
-#[test]
-fn parallel_http_iterations_check_every_response_before_the_next_suite() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then("parallel HTTP iterations check every response before the next suite")]
+fn parallel_http_iterations_check_every_response_before_the_next_suite(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     listener.set_nonblocking(true).unwrap();
     let project = Project::new(&listener);
     save_scenario(
@@ -80,9 +80,9 @@ fn parallel_http_iterations_check_every_response_before_the_next_suite() {
     unreachable_before_replay(server.join().unwrap());
 }
 
-#[test]
-fn sequential_suites_and_iterations_wait_for_each_response() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then("sequential suites and iterations wait for each response")]
+fn sequential_suites_and_iterations_wait_for_each_response(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     for (id, step) in [
         (
@@ -124,9 +124,9 @@ fn sequential_suites_and_iterations_wait_for_each_response() {
     server.join().unwrap();
 }
 
-#[test]
-fn invalid_scenario_layout_or_repeat_does_not_send_requests() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then("invalid scenario layout or repeat does not send requests")]
+fn invalid_scenario_layout_or_repeat_does_not_send_requests(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let mut suite = json!({"kind":"http","id":"work",
         "scenarios":[{"id":"wrong","steps":[{"id":"read","method":"GET","path":"/work","status":200}]}]});
@@ -147,9 +147,9 @@ fn invalid_scenario_layout_or_repeat_does_not_send_requests() {
     assert_eq!(fs::read_to_string(path).unwrap(), suite.to_string());
 }
 
-#[test]
-fn an_unmet_poll_fails_at_the_deadline_without_running_later_steps() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+#[cucumber::then("an unmet poll fails at the deadline without running later steps")]
+fn an_unmet_poll_fails_at_the_deadline_without_running_later_steps(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let suite = json!({"kind":"http","id":"widget-check",
     "scenarios":[{"id":"work","steps":[

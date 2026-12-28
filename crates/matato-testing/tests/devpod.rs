@@ -15,9 +15,9 @@ fn executable(path: &Path, script: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
-#[test]
-fn local_replay_refuses_unsafe_or_incomplete_inspection_before_reserving() {
-    let project = tempfile::tempdir().unwrap();
+#[cucumber::then("local replay refuses unsafe or incomplete inspection before reserving")]
+fn local_replay_refuses_unsafe_or_incomplete_inspection_before_reserving(world: &mut crate::World) {
+    let project = world.take::<tempfile::TempDir>();
     let root = project.path();
     fs::create_dir(root.join(".matato-testing")).unwrap();
     fs::write(root.join(".matato-testing/local.sh"), "exit 0").unwrap();
@@ -86,9 +86,11 @@ case "$1" in
 esac
 "#;
 
-#[test]
-fn interrupted_local_run_imports_the_committed_report_and_stops_the_guest() {
-    let project = tempfile::tempdir().unwrap();
+#[cucumber::then("interrupted local run imports the committed report and stops the guest")]
+fn interrupted_local_run_imports_the_committed_report_and_stops_the_guest(
+    world: &mut crate::World,
+) {
+    let project = world.take::<tempfile::TempDir>();
     let root = project.path();
     let catalog = root.join(".matato-testing");
     fs::create_dir(&catalog).unwrap();
@@ -160,11 +162,10 @@ exit 99
     }
 }
 
-#[test]
-#[ignore = "requires a dedicated running vm/ DevPod; set MATATO_TEST_CONTAINER_ID"]
-fn local_replay_imports_the_selected_containers_verdict_and_screenshots() {
+#[cucumber::then("local replay imports the selected containers verdict and screenshots")]
+fn local_replay_imports_the_selected_containers_verdict_and_screenshots(world: &mut crate::World) {
     let container = std::env::var("MATATO_TEST_CONTAINER_ID").unwrap();
-    let project = tempfile::tempdir().unwrap();
+    let project = world.take::<tempfile::TempDir>();
     let catalog = project.path().join(".matato-testing");
     let suite = catalog.join("suites/view");
     fs::create_dir_all(&suite).unwrap();

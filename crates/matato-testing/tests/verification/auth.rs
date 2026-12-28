@@ -37,9 +37,9 @@ fn send_response(mut stream: TcpStream, status: u16, headers: &str, body: &str) 
     write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}", body.len()).unwrap();
 }
 
-#[test]
-fn a_single_http_config_publishes_json_and_polls_for_the_job_result() {
-    let listener = loopback();
+#[cucumber::then("a single HTTP config publishes JSON and polls for the job result")]
+fn a_single_http_config_publishes_json_and_polls_for_the_job_result(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     fs::remove_file(project.path("fixture.json")).unwrap();
     let suite = json!({"kind":"http","id":"publish-and-poll",
@@ -163,9 +163,13 @@ fn oauth_exchange(listener: TcpListener) {
     unreachable_before_replay(listener);
 }
 
-#[test]
-fn endpoint_token_is_shared_across_scenarios_but_selection_only_loads_its_identities() {
-    let app = loopback();
+#[cucumber::then(
+    "endpoint token is shared across scenarios but selection only loads its identities"
+)]
+fn endpoint_token_is_shared_across_scenarios_but_selection_only_loads_its_identities(
+    world: &mut crate::World,
+) {
+    let app = world.take::<TcpListener>();
     let oauth = loopback();
     let project = Project::new(&app);
     let login = login_identity(
@@ -248,9 +252,9 @@ fn endpoint_token_is_shared_across_scenarios_but_selection_only_loads_its_identi
     unreachable_before_replay(app);
 }
 
-#[test]
-fn bad_suite_setup_skips_steps_and_cleanup_while_other_suites_run() {
-    let listener = loopback();
+#[cucumber::then("bad suite setup skips steps and cleanup while other suites run")]
+fn bad_suite_setup_skips_steps_and_cleanup_while_other_suites_run(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     let suite = json!({"kind":"http","id":"widget-check",
         "authentication":[
@@ -300,9 +304,9 @@ fn bad_suite_setup_skips_steps_and_cleanup_while_other_suites_run() {
     unreachable_before_replay(listener);
 }
 
-#[test]
-fn cancelling_an_inflight_login_reports_cancellation_without_replay() {
-    let listener = loopback();
+#[cucumber::then("cancelling an inflight login reports cancellation without replay")]
+fn cancelling_an_inflight_login_reports_cancellation_without_replay(world: &mut crate::World) {
+    let listener = world.take::<TcpListener>();
     let project = Project::new(&listener);
     save_suite(
         &project,
@@ -344,9 +348,9 @@ fn cancelling_an_inflight_login_reports_cancellation_without_replay() {
     unreachable_before_replay(listener);
 }
 
-#[test]
-fn login_redirects_and_invalid_tokens_block_without_bearer_traffic() {
-    let app = loopback();
+#[cucumber::then("login redirects and invalid tokens block without bearer traffic")]
+fn login_redirects_and_invalid_tokens_block_without_bearer_traffic(world: &mut crate::World) {
+    let app = world.take::<TcpListener>();
     let login = loopback();
     let project = Project::new(&app);
     save_suite(
@@ -397,9 +401,9 @@ fn login_redirects_and_invalid_tokens_block_without_bearer_traffic() {
     unreachable_before_replay(login);
 }
 
-#[test]
-fn bearer_preflight_checks_both_origins_before_sending_login_credentials() {
-    let app = loopback();
+#[cucumber::then("bearer preflight checks both origins before sending login credentials")]
+fn bearer_preflight_checks_both_origins_before_sending_login_credentials(world: &mut crate::World) {
+    let app = world.take::<TcpListener>();
     let oauth = loopback();
     let project = Project::new(&app);
     let suite = json!({"kind":"http","id":"widget-check",
@@ -434,9 +438,9 @@ fn bearer_preflight_checks_both_origins_before_sending_login_credentials() {
     unreachable_before_replay(app);
 }
 
-#[test]
-fn an_authority_in_a_request_path_blocks_before_login_or_replay() {
-    let app = loopback();
+#[cucumber::then("an authority in a request path blocks before login or replay")]
+fn an_authority_in_a_request_path_blocks_before_login_or_replay(world: &mut crate::World) {
+    let app = world.take::<TcpListener>();
     let login = loopback();
     let project = Project::new(&app);
     let login_host = login.local_addr().unwrap();
@@ -461,4 +465,9 @@ fn an_authority_in_a_request_path_blocks_before_login_or_replay() {
     assert!(trace.contains("invalid or unsupported suite manifest"));
     unreachable_before_replay(login);
     unreachable_before_replay(app);
+}
+
+#[cucumber::given("a nonblocking loopback endpoint for authenticated replay")]
+fn prepare_endpoint(world: &mut crate::World) {
+    world.put(loopback());
 }
